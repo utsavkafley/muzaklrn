@@ -24,6 +24,10 @@ import { RiffNote, barsOf } from "@/lib/riffs";
 import { barOf, usePhrasePlayer } from "@/lib/usePhrasePlayer";
 import Practice from "@/components/practice/Practice";
 import Drills from "@/components/Drills";
+import NowBar from "@/components/NowBar";
+import { reveal } from "@/lib/reveal";
+import { useTapTempo } from "@/lib/useTapTempo";
+import { useTiming } from "@/lib/useTiming";
 import { STEPS } from "@/components/practice/steps";
 import { Phrase, PracticeCtx, Spotlight } from "@/components/practice/types";
 import { homeFret } from "@/lib/shapes";
@@ -218,11 +222,14 @@ export default function Page() {
   const parsedBpm = parseInt(bpmText, 10);
   const bpm = Number.isFinite(parsedBpm) ? clampBpm(parsedBpm) : 90;
   const [running, setRunning] = useState(false);
-  /** The beat sounding now (0-3), whether it is still the count-in, and which
-   *  bar and half of it is playing (bar -1 for none). */
-  const [beat, setBeat] = useState<{ sub: number; countIn: boolean; bar: number; half: number } | null>(null);
+  /** The beat sounding now (0-3), whether it is still the count-in, which
+   *  bar and half of it is playing (bar -1 for none), and whether this bar
+   *  is yours to answer. */
+  const [beat, setBeat] = useState<{ sub: number; countIn: boolean; bar: number; half: number; yours: boolean } | null>(null);
 
   const met = useRef<Metronome | null>(null);
+  /** Tapping along with the click, scored against it. */
+  const timing = useTiming(met);
   const voices = useRef<Voice[]>([]);
   /** Phrases on the clock: bars for the beat line, notes for the neck. */
   const player = usePhrasePlayer(voices);
@@ -237,6 +244,10 @@ export default function Page() {
   const prog = useRef<{ bar: number; halves: number[][]; chord: DiatonicChord }[]>([]);
   /** The phrase and how it is being learned, for the same tick callback. */
   const phraseCfg = useRef<{ phrase: Phrase | null; yourTurn: boolean }>({ phrase: null, yourTurn: false });
+  /** Whose bar this is, decided on its downbeat and held for the rest of it. */
+  const turn = useRef(false);
+  /** The neck, brought into view when the click starts. */
+  const neckRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     prog.current = note && name && scale
@@ -270,6 +281,7 @@ export default function Page() {
 
   const start = () => {
     drillStop.current?.();
+    timing.clear();
     if (!met.current) met.current = new Metronome();
     const m = met.current;
     m.bpm = bpm;
@@ -310,18 +322,24 @@ export default function Page() {
           yours = cycle >= len;
           notes = barOf(all, part);
         }
+        turn.current = yours;
         player.bar({ start: t.when, secPerEighth: 60 / m.bpm / 2, countIn, yours, part }, plays ? notes : null);
       }
       if (voices.current.length > 96) voices.current = voices.current.slice(-96);
       // Ticks are scheduled ahead; move the display when the sound lands.
-      const beatNow = { sub: t.sub, countIn, bar, half };
+      const beatNow = { sub: t.sub, countIn, bar, half, yours: !countIn && turn.current };
       const delay = Math.max(0, (t.when - audioCtx().currentTime) * 1000);
       timers.current.push(setTimeout(() => setBeat(beatNow), delay));
       if (timers.current.length > 32) timers.current = timers.current.slice(-32);
     };
     m.start();
     setRunning(true);
+    // Nobody practises looking at the chord buttons: the neck comes with you.
+    reveal(neckRef.current);
   };
+
+  const setBpm = (n: number) => setBpmText(String(clampBpm(n)));
+  const tapTempo = useTapTempo(setBpm);
 
   // Tempo edits land on the running click straight away.
   useEffect(() => {
@@ -330,13 +348,21 @@ export default function Page() {
 
   // Space plays and pauses, from anywhere on the page. The two boxes never
   // need a space (a note name, a tempo), so they don't swallow it either.
+  // With the timing meter open, space is the tap instead and escape stops —
+  // a hand on the strings can keep tapping without aiming for a button.
   const playPause = useRef<() => void>(() => {});
+  /** Escape stops whatever is playing, wherever the space went. */
+  const escape = useRef<() => void>(() => {});
   /** Set while the practice drills are on screen: space is theirs then. */
   const drillSpace = useRef<(() => void) | null>(null);
   /** Stops the drills' own click, when the progression's starts. */
   const drillStop = useRef<(() => void) | null>(null);
   useEffect(() => {
-    playPause.current = running ? stop : start;
+    playPause.current = running ? (timing.on ? timing.tap : stop) : start;
+    escape.current = () => {
+      if (running) stop();
+      drillStop.current?.();
+    };
   });
   useEffect(() => {
     const isSpace = (e: KeyboardEvent) => e.code === "Space" || e.key === " ";
@@ -345,6 +371,7 @@ export default function Page() {
       return !!t && (t.isContentEditable || t.tagName === "TEXTAREA" || t.tagName === "SELECT");
     };
     const down = (e: KeyboardEvent) => {
+      if (e.key === "Escape") return escape.current();
       if (!isSpace(e) || e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
       // Also stops a focused button from treating the space as a click.
       e.preventDefault();
@@ -384,6 +411,15 @@ export default function Page() {
     : running ? null : held;
   const chord = name && scale && shownRef ? chordOf(shownRef) : null;
   const mood: Mood | null = running && chord ? chord.mood : null;
+
+  // The chords in playing order — a whole bar's chord gets four beats, a
+  // split bar's two get two each — so the band at the foot of the screen can
+  // say what's coming and count you into it.
+  const order = bars.flatMap((b, bar) => b.map((_, half) => ({ bar, half, beats: b.length === 2 ? 2 : 4 })));
+  const nowIdx = beat && beat.bar >= 0 ? order.findIndex((o) => o.bar === beat.bar && o.half === beat.half) : -1;
+  const after = nowIdx >= 0 && order.length > 1 ? order[(nowIdx + 1) % order.length] : null;
+  const comingUp = after && name && scale ? chordOf(bars[after.bar][after.half]) : null;
+  const beatsLeft = nowIdx >= 0 && beat ? order[nowIdx].half * 2 + order[nowIdx].beats - beat.sub : 0;
 
   // The home chord's notes decide every note's mood; with no seven-note scale
   // there is no home chord, and only the tonic itself is home.
@@ -491,7 +527,7 @@ export default function Page() {
     : undefined;
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col items-center gap-8 px-4 pt-8 pb-24 sm:gap-10 sm:pt-12">
+    <div className="mx-auto flex max-w-4xl flex-col items-center gap-8 px-4 pt-8 pb-32 sm:gap-10 sm:pt-12">
       {/* The mood of the bar playing, across the top of the page. */}
       <div aria-hidden className="fixed inset-x-0 top-0 h-1.5 transition-colors duration-300"
         style={{ background: mood ? MOOD_FILL[mood] : "transparent" }} />
@@ -512,6 +548,9 @@ export default function Page() {
           className="w-24 border-b-2 border-neutral-300 bg-transparent pb-1 text-center text-4xl sm:w-32 sm:text-5xl font-bold text-neutral-900 caret-amber-600 outline-none! focus:border-amber-500"
         />
         <div className="flex items-end justify-end gap-1.5 sm:gap-3">
+          {/* Count a tempo in with your hand rather than guessing a number. */}
+          <button onClick={tapTempo} title="tap a few times to set the tempo"
+            className="pb-1 text-xs text-neutral-400 hover:text-neutral-800">tap</button>
           <input
             value={bpmText}
             onChange={(e) => setBpmText(e.target.value.replace(/\D/g, "").slice(0, 3))}
@@ -584,7 +623,7 @@ export default function Page() {
             a phone gets it stood up so the dots stay finger-sized; anything
             wider gets it lying down, scaled to fit. */}
         {note && name && (
-          <div className="relative left-1/2 w-[min(calc(100vw-2rem),76rem)] -translate-x-1/2"
+          <div ref={neckRef} className="relative left-1/2 w-[min(calc(100vw-2rem),76rem)] -translate-x-1/2"
             onPointerMove={(e) => setPointer({ x: e.clientX, y: e.clientY, touch: e.pointerType === "touch" })}>
             <div className="sm:hidden">
               <Fretboard notes={dots} maxFret={MAX_FRET} vertical overlay={overlay} underlay={underlay}
@@ -598,7 +637,7 @@ export default function Page() {
         )}
         {/* Outside the neck's wrapper: its transform would trap a fixed card
             inside it, and under whatever comes after it on the page. */}
-        <NoteTip tip={tip} at={pointer} onClose={() => setHover(null)} />
+        <NoteTip tip={tip} at={pointer} lift={running} onClose={() => setHover(null)} />
 
         {/* What the neck is showing you to play, right under it. */}
         {practiceCtx && (
@@ -798,6 +837,28 @@ export default function Page() {
         </div>
       )}
 
+      {/* While the click runs, the band at the foot of the screen carries the
+          pulse, the chord in your hands, the one coming, and the tempo. */}
+      {running && (
+        <NowBar
+          beats={4}
+          beat={beat ? beat.sub : null}
+          countIn={!beat || beat.countIn ? COUNT_OFF - (beat?.sub ?? 0) : null}
+          yours={!!beat?.yours}
+          now={chord
+            ? { big: chord.numeral, sub: chord.name, color: MOOD_FILL[chord.mood] }
+            : { big: name ?? "", sub: mode?.name ?? phrase?.name ?? "" }}
+          next={comingUp
+            ? { big: comingUp.numeral, sub: comingUp.name, color: MOOD_FILL[comingUp.mood], in: beatsLeft }
+            : null}
+          where={chordBars.length > 1 ? `bar ${showIdx + 1} of ${chordBars.length}` : null}
+          bpm={bpm}
+          setBpm={setBpm}
+          onStop={stop}
+          timing={timing}
+        />
+      )}
+
       {/* The chord being dragged follows the pointer. */}
       {drag && name && scale && (
         <div aria-hidden className="pointer-events-none fixed z-30 -translate-x-1/2 -translate-y-1/2 rounded-xl px-3 py-2 text-center leading-tight text-neutral-950 shadow-lg"
@@ -892,9 +953,11 @@ function SavedPill({ sp, onLoad }: { sp: SavedProgression; onLoad: () => void })
  * beside the pointer while it hovers; on a phone, where a tap picks the
  * note, it pins to the bottom of the screen until tapped away.
  */
-function NoteTip({ tip, at, onClose }: {
+function NoteTip({ tip, at, lift, onClose }: {
   tip: ReturnType<typeof fretTip> | null;
   at: { x: number; y: number; touch: boolean } | null;
+  /** Something is playing, so the band at the foot of the screen needs room. */
+  lift: boolean;
   onClose: () => void;
 }) {
   if (!tip || !at) return null;
@@ -903,7 +966,7 @@ function NoteTip({ tip, at, onClose }: {
   const left = at.x + 18 + W > window.innerWidth ? Math.max(8, at.x - 18 - W) : at.x + 18;
   const below = at.y < window.innerHeight * 0.6;
   const style: React.CSSProperties = at.touch
-    ? { left: 12, right: 12, bottom: 12 }
+    ? { left: 12, right: 12, bottom: lift ? 76 : 12 }
     : below ? { left, top: at.y + 18, width: W } : { left, bottom: window.innerHeight - at.y + 18, width: W };
   return (
     <div role="tooltip" style={style} onClick={at.touch ? onClose : undefined}

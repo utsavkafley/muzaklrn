@@ -3,6 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Fretboard, { FbNote } from "./Fretboard";
 import { HandFrame } from "./HandWindow";
+import NowBar from "./NowBar";
+import { reveal } from "@/lib/reveal";
+import { useTapTempo } from "@/lib/useTapTempo";
+import { useTiming } from "@/lib/useTiming";
 import { Metronome, Voice, audioCtx, click, fretNote, sticks } from "@/lib/audio";
 import {
   Direction, Drill, DrillSettings, Layout, METERS, Picking, Sequence, accents, buildDrill, countAt, subsFor,
@@ -124,10 +128,14 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
   const [at, setAt] = useState<{ slot: number; countIn: boolean } | null>(null);
   const [loops, setLoops] = useState(0);
   const met = useRef<Metronome | null>(null);
+  /** Tapping along with this drill's own click, scored against it. */
+  const timing = useTiming(met);
   const voices = useRef<Voice[]>([]);
   /** The note sounding on each string. */
   const ringing = useRef<Record<number, Voice>>({});
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  /** The tab and the neck above it, brought into view when the click starts. */
+  const sheet = useRef<HTMLDivElement>(null);
   /** What the tick callback plays, kept current while it runs. */
   const now = useRef({ drill, settings, sound, bump });
   useEffect(() => {
@@ -148,6 +156,7 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
   const start = (s = settings) => {
     if (!drill.notes.length) return;
     onStart();
+    timing.clear();
     if (!met.current) met.current = new Metronome();
     const m = met.current;
     m.stop();
@@ -190,13 +199,19 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
         }
       }
       if (voices.current.length > 64) voices.current = voices.current.slice(-64);
-      const shown = { slot, countIn };
+      // Through the count-in the slot is the beat being counted off, so the
+      // band can count down to the first note.
+      const shown = { slot: countIn ? t.count : slot, countIn };
       timers.current.push(setTimeout(() => setAt(shown), Math.max(0, (t.when - audioCtx().currentTime) * 1000)));
       if (timers.current.length > 48) timers.current = timers.current.slice(-48);
     };
     m.start();
     setPlaying(true);
+    reveal(sheet.current);
   };
+
+  const setBpm = (n: number) => setBpmText(String(clampBpm(n)));
+  const tapTempo = useTapTempo(setBpm);
 
   // Tempo edits land at once; a new meter or note rate restarts the count.
   useEffect(() => {
@@ -211,10 +226,11 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
     timers.current.forEach(clearTimeout);
   }, []);
 
-  // Space plays and pauses this drill while it's on screen.
+  // Space plays and pauses this drill while it's on screen — or taps the
+  // beat, while the timing meter is open.
   const toggle = useRef<() => void>(() => {});
   useEffect(() => {
-    toggle.current = playing ? stop : () => start();
+    toggle.current = playing ? (timing.on ? timing.tap : stop) : () => start();
   });
   const box = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -261,6 +277,8 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
           </p>
         </div>
         <div className="flex items-end gap-2">
+          <button onClick={tapTempo} title="tap a few times to set the tempo"
+            className="pb-1 text-xs text-neutral-400 hover:text-neutral-800">tap</button>
           <label className="flex flex-col items-center text-[11px] text-neutral-400">
             {settings.meter.unit === 8 ? "♪" : "♩"} =
             <input value={bpmText} inputMode="numeric" aria-label="practice bpm" autoComplete="off"
@@ -305,11 +323,31 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
       <p className="text-xs leading-relaxed text-neutral-500">{tips.filter(Boolean).join(" ")}</p>
 
       {drill.notes.length > 0 && (
-        <>
+        <div ref={sheet} className="space-y-4">
           <Fretboard notes={dots} maxFret={maxFret} fit
             overlay={(geo) => <HandFrame geo={geo} lo={lo} span={span} />} />
           <Tab drill={drill} settings={settings} active={playing && at && !at.countIn ? at.slot : null} />
-        </>
+        </div>
+      )}
+
+      {/* The same band the progression uses: the pulse, the count you're on,
+          and the tempo — reachable from wherever you've scrolled to. */}
+      {playing && at && (
+        <NowBar
+          beats={settings.meter.beats}
+          beat={Math.floor((at.slot % drill.perBar) / settings.subs)}
+          countIn={at.countIn ? settings.meter.beats - Math.floor(at.slot / settings.subs) : null}
+          now={{
+            big: countAt(settings.meter, settings.subs, at.slot % drill.perBar),
+            sub: `${title} · ${LAYOUTS.find((l) => l.value === settings.layout)?.label}`,
+          }}
+          next={null}
+          where={`bar ${Math.floor(at.slot / drill.perBar) + 1} of ${drill.bars}${loops ? ` · × ${loops}` : ""}`}
+          bpm={bpm}
+          setBpm={setBpm}
+          onStop={stop}
+          timing={timing}
+        />
       )}
     </section>
   );
