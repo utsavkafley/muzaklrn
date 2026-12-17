@@ -2,14 +2,12 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Fretboard, { FbNote } from "./Fretboard";
-import { HandFrame } from "./HandWindow";
+import { HandFrame, HandTint } from "./HandWindow";
 import NowBar from "./NowBar";
 import { reveal } from "@/lib/reveal";
-import { useTapTempo } from "@/lib/useTapTempo";
-import { useTiming } from "@/lib/useTiming";
 import { Metronome, Voice, audioCtx, click, fretNote, sticks } from "@/lib/audio";
 import {
-  Direction, Drill, DrillSettings, Layout, METERS, Picking, Sequence, accents, buildDrill, countAt, subsFor,
+  Direction, Drill, DrillSettings, Layout, Picking, Sequence, accents, buildDrill, countAt,
 } from "@/lib/drills";
 import { midiAt, pitchAt } from "@/lib/theory";
 
@@ -28,14 +26,15 @@ interface Props {
   fillFor: (string: number, fret: number) => string;
   /** A note's name in the key: its degree. */
   degreeOf: (pc: number) => string;
-  /** The page's own tempo, to start from. */
+  /** The one tempo, shared with the page's metronome. */
   bpm: number;
+  setBpm: (bpm: number) => void;
+  settings: DrillSettings;
+  setSettings: (s: DrillSettings) => void;
   /** Set to this drill's stop, for the page to call when the progression starts: two clicks at once are noise. */
   stopRef: React.RefObject<(() => void) | null>;
   /** This one is starting: the page should stop its own. */
   onStart: () => void;
-  /** Set while the drill is on screen, so space plays and pauses it rather than the progression. */
-  space: React.RefObject<(() => void) | null>;
 }
 
 const LAYOUTS: { value: Layout; label: string; tip: string }[] = [
@@ -47,8 +46,6 @@ const LAYOUTS: { value: Layout; label: string; tip: string }[] = [
 const SEQUENCES: { value: Sequence; label: string }[] = [
   { value: "straight", label: "straight" },
   { value: "threes", label: "groups of 3" },
-  { value: "fours", label: "groups of 4" },
-  { value: "thirds", label: "in 3rds" },
 ];
 const DIRECTIONS: { value: Direction; label: string }[] = [
   { value: "up", label: "up" },
@@ -60,16 +57,8 @@ const PICKINGS: { value: Picking; label: string; tip: string }[] = [
   { value: "economy", label: "economy", tip: "Alternate on a string, then sweep onto the next in the direction the pick is already moving. Listen: two strokes the same way in a row at each string change — the sweep should sound as even as the rest." },
   { value: "legato", label: "legato", tip: "Pick the first note on each string; hammer on and pull off the rest. The fretting hand does the work. Listen: only the first note on a string has a pick attack — the rest are softer and rounder and run into each other, so hammer hard enough to keep them level." },
 ];
-const SUB_NAMES: Record<string, string> = { "4-1": "♩", "4-2": "♫ 8ths", "4-3": "triplets", "4-4": "16ths", "8-1": "♪", "8-2": "16ths" };
+const RATES = [{ value: 1, label: "♩ quarters" }, { value: 2, label: "♫ eighths" }];
 const BUMPS = [0, 2, 5];
-
-/** Settings with some changed. A meter that can't hold this many notes a beat takes the nearest it can. */
-function merged(s: DrillSettings, p: Partial<DrillSettings>): DrillSettings {
-  const next = { ...s, ...p };
-  const ok = subsFor(next.meter);
-  if (!ok.includes(next.subs)) next.subs = Math.min(...ok.filter((x) => x >= Math.min(next.subs, 2)));
-  return next;
-}
 
 function Pills<T extends string | number>({ options, value, onPick }: {
   options: { value: T; label: string }[];
@@ -104,20 +93,15 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
  * set meter — written as tab and played against its own click. Change any
  * setting and the tab is rewritten at once, even mid-loop.
  */
-export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeOf, bpm: startBpm, stopRef, onStart, space }: Props) {
-  const [settings, setSettings] = useState<DrillSettings>({
-    layout: 3, sequence: "straight", direction: "updown", picking: "alternate", meter: METERS[0], subs: 2,
-  });
+export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeOf, bpm, setBpm, settings, setSettings, stopRef, onStart }: Props) {
   const set = (p: Partial<DrillSettings>) => {
-    setSettings((s) => merged(s, p));
-    // A new meter or note rate starts the count again.
-    if (playing && (p.meter || p.subs)) start(merged(settings, p));
+    const next = { ...settings, ...p };
+    setSettings(next);
+    // A new note rate starts the count again.
+    if (playing && p.subs) start(next);
   };
   const [sound, setSound] = useState(true);
   const [bump, setBump] = useState(0);
-  const [bpmText, setBpmText] = useState(String(startBpm));
-  const parsed = parseInt(bpmText, 10);
-  const bpm = Number.isFinite(parsed) ? clampBpm(parsed) : startBpm;
 
   const pcs = useMemo(() => scale.map((s) => (keyPc + s) % 12), [scale, keyPc]);
   const drill = useMemo(() => buildDrill(pcs, lo, span, settings), [pcs, lo, span, settings]);
@@ -128,8 +112,6 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
   const [at, setAt] = useState<{ slot: number; countIn: boolean } | null>(null);
   const [loops, setLoops] = useState(0);
   const met = useRef<Metronome | null>(null);
-  /** Tapping along with this drill's own click, scored against it. */
-  const timing = useTiming(met);
   const voices = useRef<Voice[]>([]);
   /** The note sounding on each string. */
   const ringing = useRef<Record<number, Voice>>({});
@@ -156,7 +138,6 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
   const start = (s = settings) => {
     if (!drill.notes.length) return;
     onStart();
-    timing.clear();
     if (!met.current) met.current = new Metronome();
     const m = met.current;
     m.stop();
@@ -194,7 +175,7 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
           const nb = m.bpm;
           timers.current.push(setTimeout(() => {
             setLoops((x) => x + 1);
-            if (b) setBpmText(String(nb));
+            if (b) setBpm(nb);
           }, Math.max(0, (t.when - audioCtx().currentTime) * 1000)));
         }
       }
@@ -210,9 +191,6 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
     reveal(sheet.current);
   };
 
-  const setBpm = (n: number) => setBpmText(String(clampBpm(n)));
-  const tapTempo = useTapTempo(setBpm);
-
   // Tempo edits land at once; a new meter or note rate restarts the count.
   useEffect(() => {
     if (met.current) met.current.bpm = bpm;
@@ -225,26 +203,6 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
     voices.current.forEach((v) => v.stop());
     timers.current.forEach(clearTimeout);
   }, []);
-
-  // Space plays and pauses this drill while it's on screen — or taps the
-  // beat, while the timing meter is open.
-  const toggle = useRef<() => void>(() => {});
-  useEffect(() => {
-    toggle.current = playing ? (timing.on ? timing.tap : stop) : () => start();
-  });
-  const box = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    const io = new IntersectionObserver(([e]) => {
-      space.current = e.isIntersecting ? () => toggle.current() : null;
-    }, { threshold: 0.5 });
-    io.observe(el);
-    return () => {
-      io.disconnect();
-      space.current = null;
-    };
-  }, [space]);
 
   // ---- the neck: the drill's notes, the one sounding ringed ----
   const active = playing && at && !at.countIn ? drill.notes[at.slot] : null;
@@ -262,30 +220,20 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
   const tips = [
     LAYOUTS.find((l) => l.value === settings.layout)?.tip,
     PICKINGS.find((p) => p.value === settings.picking)?.tip,
-    settings.meter.groups.length > 1 ? `${settings.meter.id} groups as ${settings.meter.groups.join("+")}: the bold counts are accented, in the click and in the note.` : null,
   ];
 
   return (
-    <section ref={box} aria-label="practice" className="w-full scroll-mt-6 space-y-4 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-5">
+    <section aria-labelledby="drill-h" className="w-full scroll-mt-6 space-y-4 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-5">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-neutral-900">Practice</h2>
+          <h2 id="drill-h" className="text-lg font-bold text-neutral-900">Drill it as tab</h2>
           <p className="text-sm text-neutral-500">
             {title} · {drill.notes.length
-              ? <>frets {Math.min(...frets)}–{Math.max(...frets)} · {drill.cycle} notes, {drill.bars} bar{drill.bars > 1 ? "s" : ""} of {settings.meter.id}</>
-              : "no notes here — pick a mode, or move the frame"}
+              ? <>frets {Math.min(...frets)}–{Math.max(...frets)} · {drill.cycle} notes, {drill.bars} bar{drill.bars > 1 ? "s" : ""} of 4/4 at {bpm} bpm</>
+              : "no notes here — pick a mode, or another position"}
           </p>
         </div>
         <div className="flex items-end gap-2">
-          <button onClick={tapTempo} title="tap a few times to set the tempo"
-            className="pb-1 text-xs text-neutral-400 hover:text-neutral-800">tap</button>
-          <label className="flex flex-col items-center text-[11px] text-neutral-400">
-            {settings.meter.unit === 8 ? "♪" : "♩"} =
-            <input value={bpmText} inputMode="numeric" aria-label="practice bpm" autoComplete="off"
-              onChange={(e) => setBpmText(e.target.value.replace(/\D/g, "").slice(0, 3))}
-              onBlur={() => setBpmText(String(bpm))}
-              className="w-12 border-b-2 border-neutral-300 bg-transparent text-center text-xl font-bold tabular-nums text-neutral-900 outline-none! focus:border-amber-500" />
-          </label>
           <button onClick={playing ? stop : () => start()} disabled={!drill.notes.length} aria-pressed={playing}
             className={`h-11 rounded-full px-5 text-sm font-bold transition-colors disabled:opacity-30 ${
               playing ? "bg-amber-400 text-neutral-950" : "bg-neutral-800 text-neutral-50 hover:bg-neutral-700"}`}>
@@ -299,15 +247,7 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
         <Row label="sequence"><Pills options={SEQUENCES} value={settings.sequence} onPick={(sequence) => set({ sequence })} /></Row>
         <Row label="direction"><Pills options={DIRECTIONS} value={settings.direction} onPick={(direction) => set({ direction })} /></Row>
         <Row label="picking"><Pills options={PICKINGS} value={settings.picking} onPick={(picking) => set({ picking })} /></Row>
-        <Row label="meter">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <Pills options={METERS.map((m) => ({ value: m.id, label: m.id }))} value={settings.meter.id}
-              onPick={(id) => set({ meter: METERS.find((m) => m.id === id)! })} />
-            <span aria-hidden className="h-4 w-px bg-neutral-200" />
-            <Pills options={subsFor(settings.meter).map((n) => ({ value: n, label: SUB_NAMES[`${settings.meter.unit}-${n}`] }))}
-              value={settings.subs} onPick={(subs) => set({ subs })} />
-          </div>
-        </Row>
+        <Row label="rhythm"><Pills options={RATES} value={settings.subs} onPick={(subs) => set({ subs })} /></Row>
         <Row label="loop">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-neutral-500">
             <Pills options={BUMPS.map((b) => ({ value: b, label: b ? `+${b} bpm each time` : "same tempo" }))} value={bump} onPick={setBump} />
@@ -325,6 +265,7 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
       {drill.notes.length > 0 && (
         <div ref={sheet} className="space-y-4">
           <Fretboard notes={dots} maxFret={maxFret} fit
+            underlay={(geo) => <HandTint geo={geo} lo={lo} span={span} />}
             overlay={(geo) => <HandFrame geo={geo} lo={lo} span={span} />} />
           <Tab drill={drill} settings={settings} active={playing && at && !at.countIn ? at.slot : null} />
         </div>
@@ -346,7 +287,6 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
           bpm={bpm}
           setBpm={setBpm}
           onStop={stop}
-          timing={timing}
         />
       )}
     </section>

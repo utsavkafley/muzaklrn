@@ -1,7 +1,5 @@
 "use client";
 
-import TimingMeter from "./TimingMeter";
-import { Timing } from "@/lib/useTiming";
 
 /** One side of the band: the big thing, what it's called, and its colour. */
 export interface NowSide {
@@ -22,15 +20,11 @@ interface Props {
   now: NowSide | null;
   /** What's coming, and how many beats away it is. */
   next: (NowSide & { in: number }) | null;
-  /** Your bar: the app has gone quiet and you answer it. */
-  yours?: boolean;
   /** Where you are in the loop: "bar 2 of 4", "× 3 times round". */
   where?: string | null;
   bpm: number;
   setBpm: (bpm: number) => void;
   onStop: () => void;
-  /** Tapping along, scored: armed from here, and read on a second row. */
-  timing: Timing;
 }
 
 /**
@@ -40,20 +34,13 @@ interface Props {
  * Once the click starts this is the only part of the page you need, so it
  * follows you down the page rather than scrolling away.
  */
-export default function NowBar({ beats, beat, countIn, now, next, yours, where, bpm, setBpm, onStop, timing }: Props) {
+export default function NowBar({ beats, beat, countIn, now, next, where, bpm, setBpm, onStop }: Props) {
   const live = countIn === null;
   // The controls sit beside the chord where there's room, and drop to a row
   // of their own on a phone rather than squeezing it out.
   const controls = (
     <>
       {where && <span className="hidden text-xs tabular-nums text-neutral-400 lg:inline">{where}</span>}
-      {/* Am I actually on the beat? The answer opens below. */}
-      <button onClick={() => timing.setOn(!timing.on)} aria-pressed={timing.on}
-        title="tap along and see where your time really sits"
-        className={`h-9 rounded-full px-3 text-xs transition-colors ${
-          timing.on ? "bg-neutral-800 text-neutral-50" : "text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"}`}>
-        timing
-      </button>
       {/* Tempo without typing: nudge it while you play. */}
       <div className="flex items-center rounded-full border border-neutral-200">
         <button onClick={() => setBpm(bpm - 5)} aria-label="slower"
@@ -72,14 +59,14 @@ export default function NowBar({ beats, beat, countIn, now, next, yours, where, 
     <div className="fixed inset-x-0 bottom-0 z-40 border-t border-neutral-200 bg-white/95 backdrop-blur-sm">
       <div className="mx-auto max-w-4xl">
       <div className="flex items-center gap-3 px-3 pt-2 pb-1 sm:gap-6 sm:px-5 sm:pb-2">
-        {/* The pulse. Grey while counting in, dark on your own bar. */}
+        {/* The pulse. Grey while counting in. */}
         <div aria-hidden className="flex shrink-0 items-center gap-1.5">
           {Array.from({ length: beats }, (_, i) => (
             <span key={i} className="flex h-3.5 w-3.5 items-center justify-center">
               <span className={`rounded-full transition-all duration-75 ${
                 beat === i ? "h-3.5 w-3.5" : "h-2 w-2"
               } ${
-                beat !== i ? "bg-neutral-200" : !live ? "bg-neutral-400" : yours ? "bg-neutral-900" : "bg-amber-500"
+                beat !== i ? "bg-neutral-200" : !live ? "bg-neutral-400" : "bg-amber-500"
               }`} />
             </span>
           ))}
@@ -103,11 +90,6 @@ export default function NowBar({ beats, beat, countIn, now, next, yours, where, 
                     {now.sub && <div className="truncate text-xs text-neutral-500">{now.sub}</div>}
                   </div>
                 </div>
-              )}
-              {yours && (
-                <span className="shrink-0 rounded-full bg-neutral-900 px-2.5 py-1 text-sm font-bold text-neutral-50">
-                  your turn
-                </span>
               )}
               {next && (
                 <div className="hidden min-w-0 items-center gap-2 sm:flex">
@@ -133,7 +115,6 @@ export default function NowBar({ beats, beat, countIn, now, next, yours, where, 
       {/* On a phone the same controls get their own line under the chord. */}
       <div className="flex items-center justify-end gap-1.5 px-3 pb-2 sm:hidden">{controls}</div>
 
-      {timing.on && <TimingMeter timing={timing} bpm={bpm} />}
       </div>
     </div>
   );

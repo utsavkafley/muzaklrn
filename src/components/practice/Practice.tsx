@@ -5,46 +5,19 @@ import { PracticeCtx } from "./types";
 
 interface Props {
   ctx: PracticeCtx;
-  step: string;
-  setStep: (id: string) => void;
-  sels: Record<string, unknown>;
-  setSel: (id: string, sel: unknown) => void;
-  /** Trade bars: the app plays one, you answer the next. */
-  yourTurn: boolean;
-  setYourTurn: (on: boolean) => void;
+  sel: unknown;
+  setSel: (sel: unknown) => void;
 }
 
-/**
- * Playing over the progression where the hand is — the frame on the neck,
- * dragged to move it. Pick a step — chord tones, triads, intervals — and
- * press space.
- */
-export default function Practice({ ctx, step, setStep, sels, setSel, yourTurn, setYourTurn }: Props) {
-  const current = STEPS.find((s) => s.id === step) ?? STEPS[0];
-  const Options = current.Options;
+/** Chord tones over the progression, in the position on the neck. */
+export default function Practice({ ctx, sel, setSel }: Props) {
+  const step = STEPS[0];
+  const Options = step.Options;
   return (
-    <section className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4">
-      <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
-        <div role="tablist" className="flex gap-1">
-          {STEPS.map((s) => (
-            <button key={s.id} role="tab" aria-selected={s.id === current.id} onClick={() => setStep(s.id)}
-              className={`whitespace-nowrap rounded-full px-3 py-1 text-sm transition-colors ${
-                s.id === current.id ? "bg-neutral-800 text-neutral-50" : "text-neutral-500 hover:text-neutral-800"
-              }`}>
-              {s.label}
-            </button>
-          ))}
-        </div>
-        <label className="flex items-center gap-1.5 text-sm text-neutral-500"
-          title="The app plays a bar, you answer the next">
-          <input type="checkbox" checked={yourTurn} onChange={(e) => setYourTurn(e.target.checked)} className="accent-neutral-800" />
-          your turn
-        </label>
-      </div>
-
-      <Options ctx={ctx} sel={sels[current.id] ?? current.initial} setSel={(s) => setSel(current.id, s)} />
-
-      <p className="text-center text-xs leading-relaxed text-neutral-500">{current.how}</p>
+    <section aria-labelledby="tones-h" className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4">
+      <h2 id="tones-h" className="text-center text-lg font-bold text-neutral-900">Chord tones</h2>
+      <Options ctx={ctx} sel={sel ?? step.initial} setSel={setSel} />
+      <p className="text-center text-xs leading-relaxed text-neutral-500">{step.how}</p>
     </section>
   );
 }

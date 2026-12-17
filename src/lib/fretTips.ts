@@ -97,7 +97,7 @@ export function fretTip(string: number, fret: number, c: Ctx): FretTip {
   const u = unison(string, fret);
   if (u) where.push(`${STRING[u.s]} string fret ${u.f} (same pitch)`);
   const o = octave(string, fret, c.maxFret);
-  if (o) where.push(`${STRING[o.s]} string fret ${o.f} (octave ${o.up ? "up" : "down"})`);
+  if (o) where.push(`${STRING[o.s]} string fret ${o.f} (an octave ${o.up ? "higher" : "lower"} than this one)`);
   if (where.length) lines.push(`Also at: ${where.join(" · ")}. Every ${name} is ringed.`);
 
   // A landmark, to hang the rest on.
