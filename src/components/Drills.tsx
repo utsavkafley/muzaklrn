@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { RefObject, useEffect, useMemo, useRef, useState } from "react";
 import Fretboard, { FbNote } from "./Fretboard";
 import { HandFrame, HandTint } from "./HandWindow";
 import NowBar from "./NowBar";
@@ -32,7 +32,7 @@ interface Props {
   settings: DrillSettings;
   setSettings: (s: DrillSettings) => void;
   /** Set to this drill's stop, for the page to call when the progression starts: two clicks at once are noise. */
-  stopRef: React.RefObject<(() => void) | null>;
+  stopRef: RefObject<(() => void) | null>;
   /** This one is starting: the page should stop its own. */
   onStart: () => void;
 }
@@ -116,6 +116,8 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
   /** The note sounding on each string. */
   const ringing = useRef<Record<number, Voice>>({});
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  /** When each upcoming note sounds, on the audio clock: the tab's playhead runs on these. */
+  const marks = useRef<Mark[]>([]);
   /** The tab and the neck above it, brought into view when the click starts. */
   const sheet = useRef<HTMLDivElement>(null);
   /** What the tick callback plays, kept current while it runs. */
@@ -131,6 +133,7 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
     ringing.current = {};
     timers.current.forEach(clearTimeout);
     timers.current = [];
+    marks.current = [];
     setPlaying(false);
     setAt(null);
   };
@@ -157,6 +160,8 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
       let slot = 0;
       if (!countIn && d.notes.length) {
         slot = (t.count - d.perBar) % d.notes.length;
+        marks.current.push({ when: t.when, slot, gap: 60 / m.bpm / s.subs });
+        if (marks.current.length > 32) marks.current = marks.current.slice(-32);
         const n = d.notes[slot];
         if (snd) {
           // One note a string, as under a fretting hand: a new one cuts the last.
@@ -267,7 +272,8 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
           <Fretboard notes={dots} maxFret={maxFret} fit
             underlay={(geo) => <HandTint geo={geo} lo={lo} span={span} />}
             overlay={(geo) => <HandFrame geo={geo} lo={lo} span={span} />} />
-          <Tab drill={drill} settings={settings} active={playing && at && !at.countIn ? at.slot : null} />
+          <Tab drill={drill} settings={settings} active={playing && at && !at.countIn ? at.slot : null}
+            marks={playing ? marks : null} />
         </div>
       )}
 
@@ -298,7 +304,9 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
  * the pick stroke over it (⊓ down, V up) or an arc for a hammer-on or
  * pull-off, and the count under each beat. The note sounding is lit.
  */
-function Tab({ drill, settings, active }: { drill: Drill; settings: DrillSettings; active: number | null }) {
+function Tab({ drill, settings, active, marks }: {
+  drill: Drill; settings: DrillSettings; active: number | null; marks: RefObject<Mark[]> | null;
+}) {
   const W = 1000, LEFT = 30, GAP = 13, TOP = 30, RH = 136;
   const { perBar } = drill;
   const perRow = Math.max(1, Math.min(4, Math.floor((W - LEFT) / (perBar * 44))));
@@ -371,7 +379,55 @@ function Tab({ drill, settings, active }: { drill: Drill; settings: DrillSetting
             </g>
           );
         })}
+        {marks && <Playhead marks={marks} place={place} count={drill.notes.length} slotW={slotW}
+          top={lineY(5) - 10} bottom={lineY(0) + 10} />}
       </svg>
     </div>
   );
+}
+
+/** A note's sounding time on the audio clock, and how long until the next. */
+interface Mark { when: number; slot: number; gap: number }
+
+/**
+ * A line across the staff that moves in time: on each note as it sounds, and
+ * gliding to the next between them. Driven by animation frames off the audio
+ * clock, so it never re-renders the tab.
+ */
+function Playhead({ marks, place, count, slotW, top, bottom }: {
+  marks: RefObject<Mark[]>;
+  place: (i: number) => { row: number; x: number; y0: number };
+  count: number; slotW: number; top: number; bottom: number;
+}) {
+  const line = useRef<SVGLineElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    const frame = () => {
+      raf = requestAnimationFrame(frame);
+      const el = line.current;
+      if (!el) return;
+      const t = audioCtx().currentTime;
+      const ms = marks.current;
+      let k = -1;
+      for (let j = ms.length - 1; j >= 0; j--) if (ms[j].when <= t) { k = j; break; }
+      // Still counting in: no line yet.
+      if (k < 0 || ms[k].slot >= count) { el.style.visibility = "hidden"; return; }
+      const m = ms[k];
+      const nextWhen = ms[k + 1]?.when ?? m.when + m.gap;
+      const f = Math.min(1, Math.max(0, (t - m.when) / Math.max(1e-3, nextWhen - m.when)));
+      const a = place(m.slot);
+      const nx = m.slot + 1 < count ? place(m.slot + 1) : null;
+      // Glide to the next note on the same line of tab; at the end of a line or
+      // the drill, run on a slot's width and jump.
+      const x = nx && nx.row === a.row ? a.x + (nx.x - a.x) * f : a.x + slotW * f;
+      el.setAttribute("x1", String(x));
+      el.setAttribute("x2", String(x));
+      el.setAttribute("y1", String(a.y0 + top));
+      el.setAttribute("y2", String(a.y0 + bottom));
+      el.style.visibility = "visible";
+    };
+    raf = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(raf);
+  }, [marks, place, count, slotW, top, bottom]);
+  return <line ref={line} stroke={AMBER} strokeWidth={2.5} strokeLinecap="round" pointerEvents="none" style={{ visibility: "hidden" }} />;
 }
