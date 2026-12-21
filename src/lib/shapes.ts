@@ -2,14 +2,8 @@
 
 import { pitchAt } from "./theory";
 
-/**
- * Where the key lives on the neck: the fret of its root on the low E string,
- * kept off the nut so there is room below it.
- */
-export function homeFret(keyPc: number): number {
-  const f = (keyPc - 4 + 12) % 12;
-  return f < 2 ? f + 12 : f;
-}
+/** Where the key lives on the neck: the fret of its root on the low E string, open for E. */
+export const homeFret = (keyPc: number): number => (keyPc - 4 + 12) % 12;
 
 /** The four string sets a three-note shape can sit on, top to bottom. */
 export const STRING_SETS: { low: number; label: string }[] = [

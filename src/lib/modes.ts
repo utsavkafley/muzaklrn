@@ -102,7 +102,7 @@ export const MODES: Mode[] = [
       { numeral: "♭VII", semitones: 10, quality: "maj" },
     ],
     vibe: "Major with dirt under its nails: bluesy, swaggering, unhurried.",
-    tidbit: "The ♭7 removes the pull home, so it grooves instead of resolving. The I–♭VII–IV of “Sweet Home Alabama” is pure Mixolydian; so is half of classic rock.",
+    tidbit: "The ♭7 removes the pull home, so it grooves instead of resolving. The I–♭VII–IV of “Sweet Home Alabama” is the usual example, and half of classic rock lives here.",
   },
   {
     id: "dorian",

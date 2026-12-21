@@ -2,14 +2,15 @@
 // (0 = I … 6 = vii) and chord kinds, never as chord names, so every one of
 // them plays in any key. A bar holds one chord, or two splitting it in half.
 
-import { ChordKind, ChordRef } from "./harmony";
+import { AltShape, ChordKind, ChordRef } from "./harmony";
 import { MODES, ModeId } from "./modes";
 
 export type Bar = ChordRef[];
 
-/** "0 3 4 0" → four one-chord bars; "1+4" splits a bar; "7" after a degree makes it a seventh. */
+/** "0 3 4 0" → four one-chord bars; "1+4" splits a bar; "7" after a degree makes it a seventh; "3!7" is that shape on the degree, in the key or not. */
 function bars(spec: string): Bar[] {
   const one = (t: string): ChordRef => {
+    if (t.includes("!")) return { degree: Number(t[0]), kind: "seventh", alt: t.split("!")[1] as AltShape };
     const kind: ChordKind = t.endsWith("7") && t.length > 1 ? "seventh" : t.endsWith("s4") ? "sus4" : t.endsWith("s2") ? "sus2" : "triad";
     return { degree: Number(t[0]), kind };
   };
@@ -63,14 +64,31 @@ const EXTRA: Record<ModeId, string[]> = {
   ],
 };
 
-/** Every preset for a mode, its vamp first. */
-export function presetsFor(id: ModeId): Bar[][] {
+/** Progressions known by name, with chords borrowed from outside the mode. */
+const NAMED: Partial<Record<ModeId, { name: string; spec: string }[]>> = {
+  mixolydian: [
+    { name: "12-bar blues", spec: "0!7 3!7 0!7 0!7 3!7 3!7 0!7 0!7 4!7 3!7 0!7 4!7" },
+  ],
+  aeolian: [
+    { name: "minor blues", spec: "07 37 07 07 37 37 07 07 5!7 4!7 07 4!7" },
+    { name: "minor with a real V7", spec: "0 3 4!7 0" },
+  ],
+};
+
+export interface Preset { name?: string; bars: Bar[] }
+
+/** Every preset for a mode: the named ones, its vamp, then the rest. */
+export function presetsFor(id: ModeId): Preset[] {
   const mode = MODES.find((m) => m.id === id)!;
   const vamp: Bar[] = mode.vamp.map((v) => [{
     degree: mode.intervals.indexOf(v.semitones),
     kind: v.quality === "maj" || v.quality === "min" ? "triad" : "seventh",
   }]);
-  return [vamp, ...EXTRA[id].map(bars)];
+  return [
+    ...(NAMED[id] ?? []).map((n) => ({ name: n.name, bars: bars(n.spec) })),
+    { bars: vamp },
+    ...EXTRA[id].map((spec) => ({ bars: bars(spec) })),
+  ];
 }
 
 /**

@@ -12,6 +12,16 @@ export interface BarClock {
   yours: boolean;
   /** Which bar of a multi-bar phrase this is. */
   part: number;
+  /** How late the offbeats fall: 0 straight, a third for swing. */
+  swing?: number;
+  /** Everything has dropped out and you hold the time: show nothing. */
+  silent?: boolean;
+}
+
+/** Which eighth of its bar the clock is on. */
+export function eighthAt(bar: BarClock, now: number): number {
+  const x = (now - bar.start) / bar.secPerEighth;
+  return Math.floor(x / 2) * 2 + (x % 2 >= 1 + (bar.swing ?? 0) ? 1 : 0);
 }
 
 interface Props {
@@ -38,9 +48,9 @@ export default function BeatLine({ clock, live, steps, hits }: Props) {
       const now = audioCtx().currentTime;
       const bar = [...clock.current].reverse().find((b) => b.start <= now);
       if (bar) {
-        const eighth = Math.floor((now - bar.start) / bar.secPerEighth);
+        const eighth = eighthAt(bar, now);
         const step = steps === 8 ? eighth : Math.floor(eighth / 2);
-        setPos(step < steps ? { step, countIn: bar.countIn, yours: bar.yours, part: bar.part } : null);
+        setPos(step < steps && !bar.silent ? { step, countIn: bar.countIn, yours: bar.yours, part: bar.part } : null);
       }
       raf = requestAnimationFrame(tick);
     };

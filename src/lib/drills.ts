@@ -37,15 +37,27 @@ export const subsFor = (m: Meter) => (m.unit === 4 ? [1, 2, 3, 4] : [1, 2]);
 export interface DrillNote { string: number; fret: number; stroke: Stroke }
 
 export interface Drill {
-  notes: DrillNote[];
+  /** One entry per slot; null where the last note is left to ring to the barline. */
+  notes: (DrillNote | null)[];
   /** Note slots in a bar. */
   perBar: number;
   bars: number;
-  /** The sequence once through, before it is padded out to whole bars. */
+  /** How many notes are played before the last one is held. */
   cycle: number;
 }
 
 interface Spot { string: number; fret: number; midi: number }
+
+/**
+ * The layouts that play every note of this scale from here, skipping none and
+ * staying on the neck. Two a string only keeps the hand in place with five
+ * notes in the scale; three or four a string need six or more.
+ */
+export function layoutsFor(pcs: number[], lo: number, span: number): Layout[] {
+  const n = pcs.length;
+  const maybe: Layout[] = n <= 5 ? [2] : n === 6 ? [3] : [3, 4];
+  return ["window", ...maybe.filter((l) => layoutNotes(pcs, lo, span, l).length === 6 * (l as number))];
+}
 
 /**
  * The scale's notes, low to high, laid out on the strings. In the window
@@ -130,25 +142,47 @@ export interface DrillSettings {
 }
 
 /**
+ * The notes in the order they're played, starting and ending on the root so
+ * the ear always knows where home is. Up and down are root to root. Both
+ * together go from the lowest root to the top, down to the very bottom of the
+ * position, and back up to the root: every note, and home again.
+ */
+function lineOf(notes: Spot[], rootPc: number, s: DrillSettings): Spot[] {
+  const isRoot = (x: Spot) => x.midi % 12 === rootPc;
+  const a = notes.findIndex(isRoot);
+  const b = notes.length - 1 - [...notes].reverse().findIndex(isRoot);
+  if (a < 0) return sequenced(notes, s.sequence);
+  const whole = a === b;
+  const between = whole ? notes : notes.slice(a, b + 1);
+  if (s.direction === "up") return sequenced(between, s.sequence);
+  if (s.direction === "down") return sequenced([...between].reverse(), s.sequence);
+  const legs = [notes.slice(a), [...notes].reverse(), notes.slice(0, a + 1)];
+  const out: Spot[] = [];
+  for (const leg of legs) {
+    // A leg too short for the sequence is played straight.
+    const run = sequenced(leg, s.sequence);
+    const next = run.length ? run : leg;
+    // The note a leg turns on isn't played twice.
+    out.push(...next.slice(out.length && next[0] === out[out.length - 1] ? 1 : 0));
+  }
+  return out;
+}
+
+/**
  * The drill: notes, sequence and direction give the line; picking marks
- * each note; the meter and notes-per-beat cut it into bars. The line loops
- * to fill its last bar, so it always ends on a barline.
+ * each note; the meter and notes-per-beat cut it into bars. The last note is
+ * held to the barline, so the loop always comes round on beat 1.
  */
 export function buildDrill(pcs: number[], lo: number, span: number, s: DrillSettings): Drill {
-  const notes = layoutNotes(pcs, lo, span, s.layout);
-  const up = sequenced(notes, s.sequence);
-  const down = sequenced([...notes].reverse(), s.sequence);
-  const line = s.direction === "up" ? up
-    : s.direction === "down" ? down
-    // Up and back: the top note isn't played twice at the turn.
-    : [...up, ...down.slice(up.length && down.length && up[up.length - 1] === down[0] ? 1 : 0)];
+  const layout = layoutsFor(pcs, lo, span).includes(s.layout) ? s.layout : "window";
+  const line = lineOf(layoutNotes(pcs, lo, span, layout), pcs[0], s);
   const perBar = s.meter.beats * s.subs;
   if (!line.length) return { notes: [], perBar, bars: 1, cycle: 0 };
-  const bars = Math.max(1, Math.ceil(line.length / perBar));
-  const padded = Array.from({ length: bars * perBar }, (_, i) => line[i % line.length]);
-  const marks = strokes(padded, s.picking);
+  const bars = Math.ceil(line.length / perBar);
+  const marks = strokes(line, s.picking);
   return {
-    notes: padded.map((x, i) => ({ string: x.string, fret: x.fret, stroke: marks[i] })),
+    notes: Array.from({ length: bars * perBar }, (_, i) =>
+      (line[i] ? { string: line[i].string, fret: line[i].fret, stroke: marks[i] } : null)),
     perBar, bars, cycle: line.length,
   };
 }

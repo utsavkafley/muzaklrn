@@ -1,13 +1,13 @@
-// The contract the practice steps plug into. A step is a way of playing over
-// the progression — chord tones, triads, intervals — with its own few options,
-// and the phrase it puts on the neck. The shared player sounds and animates
-// it, bar by bar, and trades bars with you on "your turn".
+// What the practice panel and the page share: the phrase the panel puts on
+// the neck, and what it can see of the page. The shared player sounds and
+// animates the phrase, bar by bar, and trades bars with you.
 
 import { Ghost, Reach } from "@/lib/compass";
 import { ChordKind, ChordRef, DiatonicChord } from "@/lib/harmony";
 import { Mode } from "@/lib/modes";
 import { RiffNote } from "@/lib/riffs";
-import { NoteName } from "@/lib/theory";
+import { Position } from "@/lib/solo";
+import { NoteName, ScaleKind } from "@/lib/theory";
 
 /** Something to play on the neck. */
 export interface Phrase {
@@ -26,8 +26,10 @@ export interface Phrase {
   notesFor: (chord: DiatonicChord | null, idx: number) => RiffNote[];
   /** Where the bar after `idx` begins: the landing to aim for. */
   targetAfter?: (idx: number) => RiffNote[];
-  /** Only the phrase on the neck: the key's own dots hidden, so they give nothing away. */
-  bare?: boolean;
+  /** A written phrase, the same over every chord, rather than a line made from the progression. */
+  fixed?: boolean;
+  /** Where the hand goes, when that isn't the position picked: one box, or two to move between. */
+  frames?: { lo: number; span: number }[];
   /** The triad compass for bar `idx`: triad notes the chord moved off, and the reaches from them. */
   compassFor?: (idx: number) => { ghosts: Ghost[]; reaches: Reach[] };
 }
@@ -62,25 +64,10 @@ export interface PracticeCtx {
   hovered: { string: number; fret: number } | null;
   fillFor: (string: number, fret: number) => string;
   preview: (p: Phrase | null) => void;
+  /** The pentatonic boxes, when that's what is on the neck. */
+  boxes: Position[] | null;
+  /** The pentatonic that fits the home chord. */
+  pent: ScaleKind;
+  /** Put that pentatonic on the neck. */
+  toPent: () => void;
 }
-
-export interface OptionsProps<S> {
-  ctx: PracticeCtx;
-  sel: S;
-  setSel: (s: S) => void;
-}
-
-export interface Step<S> {
-  id: string;
-  label: string;
-  /** One line on what to do, shown under the options. */
-  how: string;
-  initial: S;
-  Options: (p: OptionsProps<S>) => React.ReactNode;
-  phrase: (ctx: PracticeCtx, sel: S) => Phrase | null;
-  /** A tap on the neck while the phrase is bare: the step's options after it, or undefined to ignore it. */
-  tap?: (ctx: PracticeCtx, sel: S, at: { string: number; fret: number }) => S | undefined;
-}
-
-/** Erase a step's option type so steps of every kind share one list. */
-export const defineStep = <S,>(s: Step<S>) => s as unknown as Step<unknown>;

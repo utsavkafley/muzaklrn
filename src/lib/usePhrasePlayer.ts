@@ -13,8 +13,8 @@ import { RiffEvent, RiffNote, barsOf, midiOf, moveWindow, timeline } from "./rif
  * note on a string cuts the last one on that string, as a fretting hand
  * does. Returns the notes on the clock, for the neck to animate.
  */
-export function playBar(notes: RiffNote[], barStart: number, secPerEighth: number, voices: Voice[]): RiffEvent[] {
-  const evs = timeline(notes, barStart, secPerEighth);
+export function playBar(notes: RiffNote[], barStart: number, secPerEighth: number, voices: Voice[], swing = 0): RiffEvent[] {
+  const evs = timeline(notes, barStart, secPerEighth, swing);
   const ringing: Record<number, Voice> = {};
   for (const e of evs) {
     ringing[e.string]?.stop(e.start);
@@ -63,7 +63,7 @@ export function usePhrasePlayer(voices: React.RefObject<Voice[]>) {
   const bar = (entry: BarClock, notes: RiffNote[] | null) => {
     clock.current = [...clock.current.slice(-3), entry];
     if (!notes) return;
-    const evs = playBar(notes, entry.start, entry.secPerEighth, voices.current);
+    const evs = playBar(notes, entry.start, entry.secPerEighth, voices.current, entry.swing);
     events.current = [...events.current.filter((e) => e.end > entry.start - 1), ...evs];
   };
 
@@ -73,7 +73,7 @@ export function usePhrasePlayer(voices: React.RefObject<Voice[]>) {
   };
 
   /** Play a phrase once, now, every bar of it. */
-  const preview = (p: Phrase, bpm: number) => {
+  const preview = (p: Phrase, bpm: number, swing = 0) => {
     const spe = 60 / bpm / 2;
     const at = audioCtx().currentTime + 0.08;
     const all = p.notesFor(null, 0);
@@ -82,7 +82,7 @@ export function usePhrasePlayer(voices: React.RefObject<Voice[]>) {
     previewed.current.forEach((v) => v.stop());
     const from = voices.current.length;
     for (let part = 0; part < len; part++) {
-      bar({ start: at + part * 8 * spe, secPerEighth: spe, countIn: false, yours: false, part }, barOf(all, part));
+      bar({ start: at + part * 8 * spe, secPerEighth: spe, countIn: false, yours: false, part, swing }, barOf(all, part));
     }
     previewed.current = voices.current.slice(from);
     setPreviewing(true);

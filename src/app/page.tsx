@@ -6,12 +6,12 @@ import Fretboard, { FbNote, FretGeo } from "@/components/Fretboard";
 import ProgressionStrip from "@/components/ProgressionStrip";
 import RiffLayer from "@/components/RiffLayer";
 import { HandFrame, HandTint } from "@/components/HandWindow";
-import { Metronome, Voice, audioCtx, click, pluck, sticks } from "@/lib/audio";
-import { MODES } from "@/lib/modes";
-import { NoteName, fretNotesFor, noteIndex, parseNote, pitchAt, spellInterval, spellNote } from "@/lib/theory";
+import { Metronome, SWING, Voice, audioCtx, click, pluck, sticks, strumNoise } from "@/lib/audio";
+import { MODES, parentLabel } from "@/lib/modes";
+import { NoteName, fretNotesFor, midiAt, noteIndex, parseNote, pitchAt, spellInterval, spellNote } from "@/lib/theory";
 import {
   ChordKind, ChordRef, DiatonicChord, INTERVALS, KINDS, MOOD_FILL, MOOD_TINT, Mood,
-  buildOrTriad, diatonicChords, noteMood, scaleOf, spelled, voicing,
+  buildOrTriad, diatonicChords, noteMood, scaleOf, spelled, variantsOf, voicing,
 } from "@/lib/harmony";
 import { Bar, presetsFor } from "@/lib/progressions";
 import { fretTip } from "@/lib/fretTips";
@@ -22,16 +22,27 @@ import Drills from "@/components/Drills";
 import NowBar from "@/components/NowBar";
 import { reveal } from "@/lib/reveal";
 import { useTapTempo } from "@/lib/useTapTempo";
-import { STEPS } from "@/components/practice/steps";
+import Routine, { RoutineStep } from "@/components/Routine";
+import Strumming from "@/components/Strumming";
+import ChordShapes from "@/components/ChordShapes";
+import { PlaySel, fixSel, phraseOf } from "@/components/practice/steps";
 import { Phrase, PracticeCtx } from "@/components/practice/types";
 import { homeFret } from "@/lib/shapes";
 import { SPAN, windowFrets } from "@/lib/lines";
 import { formulaOf } from "@/lib/compass";
 import { DrillSettings } from "@/lib/drills";
+import { fingeringsFor } from "@/lib/fingerings";
+import { CLICKS, ClickMode, PATTERNS, clickOn, hitAt, patternOf, silentBar } from "@/lib/groove";
+import { CHALLENGES } from "@/lib/licks";
+import { dayNumber } from "@/lib/log";
+import { Position, SLIDE_STRINGS, SOLOS, boxKind, boxShape, boxesFor, neighbours, shapeAt, soloOf } from "@/lib/solo";
 import { loadSession, saveSession } from "@/lib/session";
 
 const MAX_FRET = 15;
 const COUNT_OFF = 4;
+/** The clock runs in sixteenths, so a strumming pattern can use any of them. */
+const SUBS = 4;
+const BAR = 4 * SUBS;
 const BARS = 4;
 const MAX_BARS = 16;
 const clampBpm = (n: number) => Math.max(30, Math.min(240, Math.round(n)));
@@ -51,10 +62,19 @@ const INK = "#18181b";
 /** A note's name counted from a chord it isn't in: a passing note, so a ♭6 rather than a ♯5. */
 const AROUND = ["1", "♭2", "2", "♭3", "3", "4", "♭5", "5", "♭6", "6", "♭7", "7"];
 
-/** Strum a chord low to high, returning every voice so a stop can cut it. */
-function strum(midis: number[], when: number, vol = 0.24): Voice[] {
-  return midis.map((m, i) => pluck(m, when + i * 0.014, 1.6, vol * (1 - i * 0.06)));
+/**
+ * Strum a chord, returning every voice so a stop can cut it. Down runs low to
+ * high through all of it; up catches the top strings, high to low.
+ */
+function strum(midis: number[], when: number, vol = 0.24, up = false, dur = 1.6): Voice[] {
+  const order = up ? [...midis].reverse().slice(0, 4) : midis;
+  return order.map((m, i) => pluck(m, when + i * (up ? 0.009 : 0.012), dur, vol * (1 - i * 0.06)));
 }
+
+/** Whether a scale can carry chords: seven notes, and a nameable triad on every one. */
+const canBuild = (shown: number[]) => !!diatonicChords("C", shown)?.every(Boolean);
+/** Out-of-key shapes worth offering on a bar. */
+const SHAPES_OFFERED = ["maj", "min", "7", "m7", "maj7", "sus4", "dim"];
 
 const noSubscribe = () => () => {};
 
@@ -67,7 +87,7 @@ export default function Page() {
       <header className="text-center">
         <h1 className="text-3xl font-bold text-neutral-900">muzaklrn</h1>
         <p className="mt-1 text-sm text-neutral-600">
-          Pick a key and a mode, choose a position on the neck, press play to hear it in time, then drill it as tab.
+          Pick a key, press play, and play along. Or let today&apos;s 15 minutes set it up for you.
         </p>
       </header>
       {client ? <App /> : <p className="text-sm text-neutral-400">Loading…</p>}
@@ -76,41 +96,53 @@ export default function Page() {
 }
 
 function App() {
-  const [initial] = useState(loadSession);
+  const [initial] = useState(() => loadSession(canBuild));
   const [text, setText] = useState(() => asKey(initial.key) ?? "C");
   const note = parseNote(text);
   const name = spellNote(text);
-  /** Intervals switched on, in semitones. They stay on as the root changes. */
+  /** The notes being played, in semitones above the root: what the neck shows and the drills use. */
   const [shown, setShown] = useState<number[]>(initial.shown);
-  const toggle = (semis: number) =>
-    setShown((s) => (s.includes(semis) ? s.filter((x) => x !== semis) : [...s, semis]));
-  // A mode is just a set of intervals, so which one is selected is read off
-  // the chips rather than stored: edit a chip and you have left the mode.
-  const mode = MODES.find((m) => sameSet(m.intervals.slice(1), shown)) ?? null;
-  const scale = useMemo(() => scaleOf(shown), [shown]);
+  /** The seven-note scale the chords are built from. Playing a pentatonic leaves it alone. */
+  const [base, setBase] = useState<number[]>(initial.base);
+  const toggle = (semis: number) => {
+    const next = shown.includes(semis) ? shown.filter((x) => x !== semis) : [...shown, semis].sort((a, b) => a - b);
+    setShown(next);
+    // Edited into another seven-note scale, the chords follow.
+    if (canBuild(next)) setBase(next);
+  };
+  const mode = MODES.find((m) => sameSet(m.intervals.slice(1), base)) ?? null;
+  const scale = useMemo(() => scaleOf(base), [base]);
+  const solo = soloOf(shown);
+  const whole = sameSet(shown, base);
+  /** The pentatonic on the neck, else the one that fits the home chord. */
+  const boxes_ = boxKind(shown);
+  const pent = boxes_ ?? (base.includes(4) ? "majorPent" : "minorPent");
+  const minor = pent === "minorPent";
 
   /** Which kind of chord the chord row offers: triads, sevenths, sus. */
   const [kind, setKind] = useState<ChordKind>(initial.kind);
-  const chords = useMemo(() => (name ? diatonicChords(name, shown, kind) : null), [name, shown, kind]);
+  const chords = useMemo(() => (name ? diatonicChords(name, base, kind) : null), [name, base, kind]);
   const chordOf = (ref: ChordRef) => buildOrTriad(name!, scale!, ref);
 
   /** The chord tones panel's options. */
-  const [sel, setSel] = useState<unknown>(initial.sel ?? STEPS[0].initial);
+  const [sel, setSel] = useState<PlaySel>(() => fixSel(initial.sel));
   const [drill, setDrill] = useState<DrillSettings>(initial.drill);
 
   // ---- the position: five frets, picked from buttons ----
   /** The fret the position was set to, or null for the key's home position. */
   const [loPick, setLoPick] = useState<number | null>(initial.lo);
+  const boxes = useMemo(() => (note && boxes_ ? boxesFor(noteIndex(note), boxes_) : null), [note, boxes_]);
+  // A pentatonic's positions are its boxes. Otherwise one starts on each scale
+  // note of the low E string, named for the open-chord shape it sits around.
   const keyPcs = note ? [0, ...shown].map((s) => (noteIndex(note) + s) % 12) : [];
-  // One position starts on each scale note of the low E string, nut to fret 11.
-  const positions = Array.from({ length: MAX_FRET + 2 - SPAN }, (_, f) => f).filter((f) => keyPcs.includes(pitchAt(0, f)));
-  const homeLo = note ? homeFret(noteIndex(note)) - 1 : 0;
-  const nearest = (want: number) => positions.length
-    ? positions.reduce((a, b) => (Math.abs(b - want) < Math.abs(a - want) ? b : a))
-    : Math.max(0, Math.min(MAX_FRET + 1 - SPAN, want));
-  const lo = nearest(loPick ?? homeLo);
-  const home = nearest(homeLo);
-  const span = SPAN;
+  const positions: Position[] = boxes ?? (note
+    ? Array.from({ length: MAX_FRET + 2 - SPAN }, (_, f) => f).filter((f) => keyPcs.includes(pitchAt(0, f)))
+      .map((f) => ({ lo: f, span: SPAN, name: shapeAt(noteIndex(note), f, minor) }))
+    : []);
+  const nearest = (want: number) => positions.reduce<Position>(
+    (a, b) => (Math.abs(b.lo - want) < Math.abs(a.lo - want) ? b : a), positions[0] ?? { lo: 0, span: SPAN, name: "" });
+  const homePos = positions.find((p) => p.box === 1) ?? nearest(note ? Math.max(0, homeFret(noteIndex(note)) - 1) : 0);
+  const { lo, span } = loPick === null ? homePos : nearest(loPick);
 
   // ---- progression ----
   // Bars hold degrees and kinds, not chords, so a progression follows the key
@@ -123,9 +155,21 @@ function App() {
   /** The bar shown on the neck while nothing plays: the one last filled or picked. */
   const [viewBar, setViewBar] = useState<number | null>(null);
 
+  /** Which shape each chord is played with, by name; the first is the easiest. */
+  const [grips, setGrips] = useState<Record<string, number>>(initial.grips);
+  const shapesOf = (c: DiatonicChord) => {
+    const shapes = note ? fingeringsFor(note, c) : [];
+    return { chord: c, shapes, pick: shapes.length ? (grips[c.name] ?? 0) % shapes.length : 0 };
+  };
+  /** A chord as the strings of its shape sound it, low to high. */
+  const midisOf = (c: DiatonicChord) => {
+    const { shapes, pick } = shapesOf(c);
+    return shapes[pick] ? shapes[pick].grip.flatMap((f, s) => (f < 0 ? [] : [midiAt(s, f)])) : voicing(note!, c);
+  };
+
   const audition = (ref: ChordRef) => {
     if (!note || !scale) return;
-    strum(voicing(note, chordOf(ref)), audioCtx().currentTime);
+    strum(midisOf(chordOf(ref)), audioCtx().currentTime);
     setHeld(ref);
   };
 
@@ -137,6 +181,13 @@ function App() {
     setViewBar(target);
     // On to the next empty bar, wrapping; none left and the strip is done.
     setTarget(nextEmpty(next, target));
+  };
+
+  /** Swap the chord in the bar on show for another on the same root. */
+  const reshape = (bar: number, ref: ChordRef) => {
+    audition(ref);
+    setBars(bars.map((b, i) => (i === bar ? [ref, ...b.slice(1)] : b)));
+    setViewBar(bar);
   };
 
   const pickBar = (i: number) => {
@@ -160,7 +211,6 @@ function App() {
     setTarget(nextEmpty(next, next.length - 1));
   };
 
-  const presets = mode ? presetsFor(mode.id) : [];
   const loadPreset = (p: Bar[]) => {
     setBars(p);
     setTarget(null);
@@ -181,17 +231,31 @@ function App() {
   const setBpm = (n: number) => setBpmText(String(clampBpm(n)));
   const tapTempo = useTapTempo(setBpm);
 
+  // ---- the groove: the right hand, the click, and the feel ----
+  const [swing, setSwing] = useState(initial.swing);
+  const [clickMode, setClickMode] = useState<ClickMode>(initial.click);
+  const [pattern, setPattern] = useState(initial.pattern);
+  const [chordsOn, setChordsOn] = useState(initial.chordsOn);
+  /** Number the notes from the chord playing, or always from the key. */
+  const [count, setCount] = useState(initial.count);
+  const groove = useRef({ clickMode, pattern, chordsOn, trade: sel.trade });
+  useEffect(() => {
+    groove.current = { clickMode, pattern, chordsOn, trade: sel.trade };
+  }, [clickMode, pattern, chordsOn, sel.trade]);
+
   // Everything above is the session: kept so a reload comes back to it.
   useEffect(() => {
-    saveSession({ key: text, shown, kind, bars, bpm, lo: loPick, sel, drill });
-  }, [text, shown, kind, bars, bpm, loPick, sel, drill]);
+    saveSession({ key: text, shown, base, kind, bars, bpm, swing, click: clickMode, pattern, chordsOn, count, grips, lo: loPick, sel, drill });
+  }, [text, shown, base, kind, bars, bpm, swing, clickMode, pattern, chordsOn, count, grips, loPick, sel, drill]);
 
   const [running, setRunning] = useState(false);
   /** The beat sounding now (0-3), whether it is still the count-in, and which bar and half of it is playing (bar -1 for none). */
-  const [beat, setBeat] = useState<{ sub: number; countIn: boolean; bar: number; half: number } | null>(null);
+  const [beat, setBeat] = useState<{ sub: number; countIn: boolean; bar: number; half: number; silent: boolean; yours: boolean } | null>(null);
 
   const met = useRef<Metronome | null>(null);
   const voices = useRef<Voice[]>([]);
+  /** The last strum, choked by the next. */
+  const strummed = useRef<Voice[]>([]);
   /** Phrases on the clock: bars for the beat line, notes for the neck. */
   const player = usePhrasePlayer(voices);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -212,14 +276,18 @@ function App() {
       ? bars.flatMap((b, bar) => (b.length
         ? [{
           bar,
-          halves: b.map((ref) => voicing(note, buildOrTriad(name, scale, ref))),
+          halves: b.map((ref) => midisOf(buildOrTriad(name, scale, ref))),
           chord: buildOrTriad(name, scale, b[0]),
         }]
         : []))
       : [];
+    // midisOf reads only the key and the shapes picked, both listed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [note, name, scale, bars, grips]);
+  useEffect(() => {
     // A different progression starts from its top.
     resumeAt.current = 0;
-  }, [note, name, scale, bars]);
+  }, [note, scale, bars]);
 
   const silence = () => {
     met.current?.stop();
@@ -242,28 +310,54 @@ function App() {
     if (!met.current) met.current = new Metronome();
     const m = met.current;
     m.bpm = bpm;
+    m.swing = swing ? SWING : 0;
     m.beatsPerBar = 4;
-    m.subsPerBeat = 1;
-    // Every start counts in with sticks for a bar, then the click takes over
-    // on the next downbeat, with the progression strummed under it: a whole
-    // bar's chord on beat 1, or a split bar's two chords on beats 1 and 3.
+    m.subsPerBeat = SUBS;
+    // Every start counts in with sticks for a bar. Then the click, the
+    // strumming pattern and the phrase, each of which may sit a bar out.
     m.onTick = (t) => {
-      const countIn = t.count < COUNT_OFF;
-      voices.current.push(countIn ? sticks(t.when) : click(t.when, t.sub === 0));
-      let bar = -1, half = 0;
+      const g = groove.current;
+      const countIn = t.count < COUNT_OFF * SUBS;
+      const beatNum = Math.floor(t.sub / SUBS);
+      const onBeat = t.sub % SUBS === 0;
+      const barNum = Math.floor(t.count / BAR) - 1;
+      const silent = !countIn && silentBar(g.clickMode, barNum);
       const p = prog.current;
       const ph = phraseNow.current;
-      const barNum = Math.floor((t.count - COUNT_OFF) / 4);
-      const idx = p.length ? (barNum + resumeAt.current) % p.length : 0;
+      const idx = p.length ? (Math.max(barNum, 0) + resumeAt.current) % p.length : 0;
       const b = !countIn && p.length ? p[idx] : null;
+      const half = b && b.halves.length === 2 && beatNum >= 2 ? 1 : 0;
+      // Trading: a written phrase takes turns with you; a line through the
+      // chords plays the progression once (four bars at most), then you do.
+      const turn = ph?.fixed ? barsOf(ph.notesFor(null, 0)) : Math.min(Math.max(p.length, 1), 4);
+      const yours = !countIn && !!ph && g.trade && Math.floor(barNum / turn) % 2 === 1;
+
+      if (onBeat) {
+        if (countIn) voices.current.push(sticks(t.when));
+        else if (clickOn(g.clickMode, barNum, beatNum)) voices.current.push(click(t.when, beatNum === 0));
+      }
       if (b && t.sub === 0) atBar.current = idx;
-      if (b) {
-        bar = b.bar;
-        half = b.halves.length === 2 && t.sub >= 2 ? 1 : 0;
-        if (t.sub === 0 || (t.sub === 2 && b.halves.length === 2)) {
-          // Chords sit back when a phrase is out front.
-          voices.current.push(...strum(b.halves[half], t.when, ph ? 0.12 : 0.24));
+      if (b && g.chordsOn && !silent) {
+        const pat = patternOf(g.pattern);
+        let hit = hitAt(pat, t.sub);
+        // The second chord of a split bar is always heard arriving.
+        if (hit === "-" && b.halves.length === 2 && t.sub === BAR / 2) hit = "D";
+        if (hit !== "-") {
+          strummed.current.forEach((v) => v.stop(t.when));
+          const accent = hit === "D" || hit === "U";
+          if (hit === "x") {
+            strummed.current = [];
+            voices.current.push(strumNoise(t.when, t.sub % 2 === 1));
+          } else {
+            // Chords sit back when a phrase is out front.
+            strummed.current = strum(b.halves[half], t.when, (ph && !yours ? 0.11 : 0.2) * (accent ? 1.15 : 0.7),
+              hit === "U" || hit === "u", pat.short ? 0.2 : 1.6);
+            voices.current.push(...strummed.current);
+          }
         }
+      } else if (silent && t.sub === 0) {
+        strummed.current.forEach((v) => v.stop(t.when));
+        strummed.current = [];
       }
       if (t.sub === 0) {
         // A phrase may run several bars: play the part this bar is on.
@@ -274,11 +368,13 @@ function App() {
           part = barNum % barsOf(all);
           notes = barOf(all, part);
         }
-        player.bar({ start: t.when, secPerEighth: 60 / m.bpm / 2, countIn, yours: false, part }, !countIn && ph ? notes : null);
+        player.bar({ start: t.when, secPerEighth: 60 / m.bpm / 2, countIn, yours, part, swing: m.swing, silent },
+          !countIn && ph && !yours && !silent ? notes : null);
       }
-      if (voices.current.length > 96) voices.current = voices.current.slice(-96);
+      if (voices.current.length > 200) voices.current = voices.current.slice(-200);
+      if (!onBeat) return;
       // Ticks are scheduled ahead; move the display when the sound lands.
-      const beatNow = { sub: t.sub, countIn, bar, half };
+      const beatNow = { sub: beatNum, countIn, bar: b ? b.bar : -1, half, silent, yours };
       const delay = Math.max(0, (t.when - audioCtx().currentTime) * 1000);
       timers.current.push(setTimeout(() => setBeat(beatNow), delay));
       if (timers.current.length > 32) timers.current = timers.current.slice(-32);
@@ -290,8 +386,10 @@ function App() {
 
   // Tempo edits land on the running click straight away.
   useEffect(() => {
-    if (met.current) met.current.bpm = bpm;
-  }, [bpm]);
+    if (!met.current) return;
+    met.current.bpm = bpm;
+    met.current.swing = swing ? SWING : 0;
+  }, [bpm, swing]);
 
   // Leaving the page takes the click, and everything it scheduled, with it.
   useEffect(() => () => {
@@ -329,13 +427,15 @@ function App() {
     const iv = note ? (pitchAt(string, fret) - noteIndex(note) + 12) % 12 : -1;
     return iv === 0 ? INK : MOOD_FILL[noteMood(iv, homeTones)];
   };
+  /** Everything in play: the notes on the neck and the ones the chords are built from. */
+  const inKey = [...new Set([...shown, ...base])].sort((a, b) => a - b);
   // A note clicked stays explained (until closed); otherwise the note under the pointer is.
   const [hover, setHover] = useState<{ string: number; fret: number } | null>(null);
   const [pinned, setPinned] = useState<{ string: number; fret: number } | null>(null);
   const looked = pinned ?? hover;
   const lookedPc = looked ? pitchAt(looked.string, looked.fret) : null;
   const tip = looked && note && name
-    ? fretTip(looked.string, looked.fret, { keyPc: noteIndex(note), keyName: name, shown, homeTones, chord, maxFret: MAX_FRET })
+    ? fretTip(looked.string, looked.fret, { keyPc: noteIndex(note), keyName: name, shown: inKey, homeTones, chord, maxFret: MAX_FRET })
     : null;
   const pin = (n: FbNote) =>
     setPinned((p) => (p && p.string === n.string && p.fret === n.fret ? null : { string: n.string, fret: n.fret }));
@@ -344,13 +444,13 @@ function App() {
   const outsideLabel = (string: number, fret: number) => {
     if (!note) return null;
     const iv = (pitchAt(string, fret) - noteIndex(note) + 12) % 12;
-    if (iv === 0 || shown.includes(iv)) return null;
+    if (iv === 0 || inKey.includes(iv)) return null;
     return INTERVALS.find((x) => x.semis === iv)!.label.replace("♭5", "♯4");
   };
 
   /** Play a phrase once, now, without the metronome — unless it is already running. */
   const preview = (p: Phrase | null) => {
-    if (!running && p) player.preview(p, bpm);
+    if (!running && p) player.preview(p, bpm, swing ? SWING : 0);
   };
 
   // What the chord tones panel sees of the page.
@@ -360,22 +460,41 @@ function App() {
       note, name, keyPc: noteIndex(note), scale, shown, mode, kind, chordOf, focus: chord,
       progression: bars.filter((b) => b.length).map((b) => b.map(chordOf)),
       bar: showIdx, lo, span, fillFor: gripFill, preview, spot: () => {}, hovered: hover,
+      boxes, pent, toPent: () => { setShown(SOLOS.find((x) => x.id === pent)!.notes); setLoPick(null); },
     }
     : null;
-  const phrase = practiceCtx ? STEPS[0].phrase(practiceCtx, sel) : null;
+  const raw = practiceCtx ? phraseOf(practiceCtx, sel) : null;
+  /** The phrase with every note numbered the way the neck is: from the chord playing, or from the key. */
+  const relabel = (c: DiatonicChord | null) => (x: RiffNote): RiffNote => {
+    const iv = (pitchAt(x.string, x.fret) - noteIndex(note!) + 12) % 12;
+    if (count === "chord" && c) return { ...x, label: x.label ?? AROUND[(iv - c.semis + 12) % 12] };
+    return { ...x, label: iv === 0 ? "1" : spelled(iv, inKey).label };
+  };
+  const phrase: Phrase | null = raw && {
+    ...raw,
+    notesFor: (c, i) => raw.notesFor(c, i).map(relabel(c)),
+    ...(raw.targetAfter ? { targetAfter: (i: number) => raw.targetAfter!(i).map(relabel(null)) } : {}),
+  };
   const phraseNotes = phrase ? phrase.notesFor(chord, showIdx) : [];
   const targets = phrase?.targetAfter?.(showIdx) ?? [];
   const phraseBars = barsOf(phraseNotes);
   const hitsByPart = Array.from({ length: phraseBars }, (_, k) =>
     phraseNotes.filter((x) => x.at >= k * 8 && x.at < k * 8 + 8).map((x) => x.at - k * 8));
-  const box = practiceCtx ? { lo, span } : null;
+  /** Where the hand goes: the position picked, unless the phrase has its own. */
+  const frames = phrase?.frames ?? [{ lo, span }];
+  const pair = sel.as === "connect" && boxes ? neighbours(boxes, lo) : null;
   const dots: FbNote[] = note && name
-    ? neckDots(note, name, shown, homeTones, chord, lookedPc, !!phrase, box, chord && scale ? formulaOf(chord, scale, "chord") : null)
+    ? neckDots({
+      key: note, keyName: name, shown, extra: base.filter((x) => !shown.includes(x)), homeTones, chord, lookedPc,
+      quiet: !!phrase, frames, byChord: count === "chord",
+      formula: chord && scale ? formulaOf(chord, scale, "chord") : null,
+    })
     : [];
   // The chord after the bar on show, and where its notes sit in the position:
   // drawn dashed, so you can see what stays, what moves, and where to go.
   const chordBars = practiceCtx?.progression ?? [];
-  const nextUp = phrase && chordBars.length > 1 && shownBar >= 0
+  // A written phrase is the same over every chord, so there it would only be in the way.
+  const nextUp = !phrase?.fixed && chordBars.length > 1 && shownBar >= 0
     ? chordBars[(showIdx + 1) % chordBars.length][0] : null;
   const nextChord = nextUp && note
     ? {
@@ -387,24 +506,79 @@ function App() {
 
   useEffect(() => {
     phraseNow.current = phrase;
-  }, [phrase]);
+  });
 
   const overlay = practiceCtx
     ? (geo: FretGeo) => (
       <>
-        <HandFrame geo={geo} lo={lo} span={span} />
-        {phrase && (
-          <RiffLayer geo={geo} notes={phraseNotes} lands={phrase.lands} events={player.events}
-            live={running || player.previewing} colorOf={gripFill} outside={outsideLabel}
-            numbered={phrase.numbered !== false} targets={targets} compass={phrase.compassFor?.(showIdx)}
-            next={nextChord} spotlight={null} />
-        )}
+        {frames.map((f, i) => <HandFrame key={i} geo={geo} lo={f.lo} span={f.span} />)}
+        <RiffLayer geo={geo} notes={phraseNotes} lands={phrase?.lands} events={player.events}
+          live={running || player.previewing} colorOf={gripFill} outside={outsideLabel}
+          numbered={phrase?.numbered !== false} targets={targets}
+          next={nextChord} spotlight={null} />
+        {/* The notes two neighbouring boxes share, one on every string: the doors between them. */}
+        {pair?.[1].pairs!.map(([f], s) => {
+          const { x, y } = geo.pos(s, f), d = geo.R * 1.75;
+          return <path key={s} d={`M${x} ${y - d}L${x + d} ${y}L${x} ${y + d}L${x - d} ${y}Z`} fill="none"
+            stroke="#d97706" strokeWidth={2.5} strokeLinejoin="round" pointerEvents="none" />;
+        })}
       </>
     )
     : undefined;
-  const underlay = practiceCtx ? (geo: FretGeo) => <HandTint geo={geo} lo={lo} span={span} /> : undefined;
+  const underlay = practiceCtx
+    ? (geo: FretGeo) => <>{frames.map((f, i) => <HandTint key={i} geo={geo} lo={f.lo} span={f.span} />)}</>
+    : undefined;
+
+  // Each different chord of the progression once, with the shapes to hold it.
+  const gripRow = name && scale
+    ? [...new Map(bars.flat().map((ref) => chordOf(ref)).map((c) => [c.name, shapesOf(c)])).values()] : [];
+  const editRef = !running && stillBar >= 0 ? bars[stillBar][0] ?? null : null;
+  const presets = mode ? presetsFor(mode.id) : [];
+
+  /** Set the page up for a step of the daily routine, in the key and mode already picked. */
+  const setUp = (step: RoutineStep) => {
+    stop();
+    drillStop.current?.();
+    const day = dayNumber();
+    const pentNotes = SOLOS.find((x) => x.id === pent)!.notes;
+    if (!bars.some((b) => b.length) && presets.length) loadPreset((presets.find((p) => !p.name && p.bars.length >= 4) ?? presets[0]).bars);
+    if (step === "drill") {
+      setClickMode("all");
+      setDrill({ ...drill, sequence: day % 2 ? "threes" : "straight", picking: (["alternate", "legato", "economy"] as const)[day % 3] });
+    } else if (step === "rhythm") {
+      setClickMode("backbeat");
+      setChordsOn(false);
+      setPattern(PATTERNS[1 + (day % (PATTERNS.length - 1))].id);
+      setSel({ ...sel, as: "backing" });
+    } else {
+      setClickMode("all");
+      setChordsOn(true);
+      if (!boxes_) setShown(pentNotes);
+      setLoPick(null);
+      setSel(step === "connect"
+        ? { ...sel, as: "connect", trade: true, slide: SLIDE_STRINGS[day % SLIDE_STRINGS.length].value }
+        : { ...sel, as: "backing", challenge: day % CHALLENGES.length });
+    }
+    // After the page has redrawn with it all in place.
+    setTimeout(() => document.getElementById(step === "drill" ? "practice" : step === "rhythm" ? "strum" : "neck")
+      ?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
 
   const selectCls = "rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base font-bold text-neutral-900 focus:border-amber-500";
+
+  /** The click and the feel, shared by the progression and the drills, so shown with both. */
+  const clickRow = (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+        <Choice label="Click" options={CLICKS} value={clickMode} onPick={(v) => setClickMode(v as ClickMode)} />
+        <label className="flex items-center gap-1.5 text-sm text-neutral-700">
+          <input type="checkbox" checked={swing} onChange={(e) => setSwing(e.target.checked)} className="h-4 w-4 accent-neutral-800" />
+          swing
+        </label>
+      </div>
+      <p className="text-center text-xs text-neutral-500">{CLICKS.find((c) => c.value === clickMode)?.tip}</p>
+    </div>
+  );
 
   return (
     <>
@@ -413,7 +587,7 @@ function App() {
         style={{ background: mood ? MOOD_FILL[mood] : "transparent" }} />
 
       <section aria-label="key, mode, position and tempo" className="w-full space-y-4">
-        <div className="flex flex-wrap items-end justify-center gap-x-5 gap-y-3">
+        <div className="flex flex-wrap items-end justify-center gap-x-3 gap-y-3 sm:gap-x-5">
           <label className="flex flex-col gap-1 text-xs font-bold tracking-wide text-neutral-500 uppercase">
             Key
             <select value={text} onChange={(e) => { setText(e.target.value); setLoPick(null); setPinned(null); }} className={selectCls}>
@@ -422,10 +596,13 @@ function App() {
           </label>
           <label className="flex flex-col gap-1 text-xs font-bold tracking-wide text-neutral-500 uppercase">
             Mode
-            <select value={mode?.id ?? "custom"} className={selectCls}
+            <select value={mode?.id ?? "custom"} className={`${selectCls} max-w-56 sm:max-w-none`}
               onChange={(e) => {
                 const m = MODES.find((x) => x.id === e.target.value);
-                if (m) setShown(m.intervals.slice(1));
+                if (!m) return;
+                setBase(m.intervals.slice(1));
+                // A pentatonic on the neck stays there; only the chords change.
+                if (!solo) setShown(m.intervals.slice(1));
               }}>
               {MODES.map((m) => <option key={m.id} value={m.id}>{m.name}{m.alias ? ` (${m.alias})` : ""}</option>)}
               {!mode && <option value="custom" disabled>your own notes</option>}
@@ -467,9 +644,26 @@ function App() {
         )}
 
         {mode && (
-          <p className="mx-auto max-w-2xl text-center text-sm text-neutral-600">
-            <b className="text-neutral-900">{name} {mode.name}</b>: {mode.vibe}{" "}
-            <span className="text-neutral-500">Its sound: the <b>{mode.character}</b>.</span>
+          <div className="mx-auto max-w-2xl space-y-1 text-center text-sm text-neutral-600">
+            <p>
+              <b className="text-neutral-900">{name} {mode.name}</b>: {mode.vibe}{" "}
+              {mode.dropped
+                ? <>The {parentLabel(mode)} plus the <b>{mode.added.join(" and ")}</b>, with its {mode.dropped} flattened to <b>{mode.character}</b>.</>
+                : <>It&apos;s the {parentLabel(mode)} plus the <b>{mode.added.join(" and ")}</b>; the <b>{mode.character}</b> gives it its sound.</>}
+            </p>
+            <p className="hidden text-neutral-500 sm:block">{mode.tidbit}</p>
+          </div>
+        )}
+
+        {/* What to play over the chords: the whole mode, or a pentatonic or blues scale on the same root. */}
+        <Choice label="Play" options={[
+          { value: "mode", label: mode ? `all of ${mode.name}` : "the whole scale" },
+          ...SOLOS.map((x) => ({ value: x.id as string, label: x.label })),
+        ]} value={whole ? "mode" : solo?.id ?? ""}
+          onPick={(id) => { setShown(SOLOS.find((x) => x.id === id)?.notes ?? base); setLoPick(null); setPinned(null); }} />
+        {solo && (
+          <p className="text-center text-xs text-neutral-500">
+            The chords still come from {name} {mode?.name ?? "your scale"}. The pale dots are its other notes.
           </p>
         )}
 
@@ -477,11 +671,12 @@ function App() {
         {note && (
           <div className="flex flex-wrap items-center justify-center gap-1.5" role="group" aria-label="position on the neck">
             <span className="mr-1 text-xs font-bold tracking-wide text-neutral-500 uppercase">Position</span>
-            {positions.map((f) => (
-              <button key={f} onClick={() => setLoPick(f)} aria-pressed={f === lo}
+            {positions.map((p) => (
+              <button key={p.lo} onClick={() => setLoPick(p.lo)} aria-pressed={p.lo === lo}
+                title={p.box && boxes_ ? boxShape(boxes_, p.box) : undefined}
                 className={`rounded-full px-3 py-1 text-sm tabular-nums transition-colors ${
-                  f === lo ? "bg-neutral-800 text-neutral-50" : "border border-neutral-200 text-neutral-600 hover:border-neutral-400"}`}>
-                frets {f}–{f + span - 1}{f === home ? " · home" : ""}
+                  p.lo === lo ? "bg-neutral-800 text-neutral-50" : "border border-neutral-200 text-neutral-600 hover:border-neutral-400"}`}>
+                {p.name} <span className="opacity-60">{p.lo}–{p.lo + p.span - 1}</span>{p.lo === homePos.lo ? " · home" : ""}
               </button>
             ))}
           </div>
@@ -492,8 +687,19 @@ function App() {
         </div>
       </section>
 
+      <Routine onSetup={setUp} onDone={() => { stop(); drillStop.current?.(); }} nav={
+        // Straight to a section: the page is long on a phone.
+        <nav aria-label="sections" className="flex gap-1 text-sm">
+          {[["neck", "Neck"], ["chords", "Chords"], ["strum", "Strum"], ["play", "Play"], ["practice", "Drill"]].map(([id, label]) => (
+            <a key={id} href={`#${id}`} className="rounded-full px-3 py-1 font-semibold text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900">{label}</a>
+          ))}
+        </nav>
+      } />
+
       {note && name && (
-        <div className="w-full space-y-3">
+        <div id="neck" className="w-full scroll-mt-16 space-y-3">
+          <Choice label="Number notes from" options={[{ value: "chord", label: "the chord" }, { value: "key", label: "the key" }]}
+            value={count} onPick={(v) => setCount(v === "key" ? "key" : "chord")} />
           {/* The neck breaks out of the page's column for room: stood up on a
               phone so the dots stay finger-sized, lying down and scaled to fit
               on anything wider. */}
@@ -515,10 +721,10 @@ function App() {
         <div className="w-full space-y-5">
           {/* The notes in play: a mode sets them; tap one to edit them. */}
           <div className="space-y-1.5">
-            <p className="text-center text-xs text-neutral-500">Notes in the scale — tap one to leave it out or add it.</p>
+            <p className="text-center text-xs text-neutral-500">Notes you&apos;re playing. Tap one to add it or leave it out.</p>
             <div className="flex flex-wrap justify-center gap-2">
               {INTERVALS.map(({ semis }) => {
-                const iv = spelled(semis, shown);
+                const iv = spelled(semis, inKey);
                 const on = shown.includes(semis);
                 return (
                   <button key={semis} onClick={() => toggle(semis)} aria-pressed={on}
@@ -538,7 +744,7 @@ function App() {
           </div>
 
           {chords && scale && (
-            <section aria-labelledby="prog-h" className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4">
+            <section id="chords" aria-labelledby="prog-h" className="scroll-mt-16 space-y-4 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4">
               <div className="text-center">
                 <h2 id="prog-h" className="text-lg font-bold text-neutral-900">Progression</h2>
                 <p className="text-xs text-neutral-500">
@@ -612,9 +818,9 @@ function App() {
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <span className="text-xs text-neutral-500">Start from:</span>
                   {presets.map((p, i) => (
-                    <button key={i} onClick={() => loadPreset(p)}
+                    <button key={i} onClick={() => loadPreset(p.bars)}
                       className="rounded-full border border-neutral-200 px-3 py-1 text-sm text-neutral-600 hover:border-neutral-400">
-                      {p.map((b) => b.map((ref) => chordOf(ref).numeral).join("·")).join(" – ")}
+                      {p.name ?? p.bars.map((b) => b.map((ref) => chordOf(ref).numeral).join("·")).join(" – ")}
                     </button>
                   ))}
                 </div>
@@ -632,30 +838,63 @@ function App() {
                 onRemoveBar={removeBar}
                 onClear={clearStrip}
               />
+
+              {/* The bar on show, turned into another chord on the same root: E7 where the key has Em. */}
+              {editRef && name && (
+                <div className="flex flex-wrap items-center justify-center gap-1.5 text-sm">
+                  <span className="text-xs text-neutral-500">Bar {stillBar + 1} as:</span>
+                  {variantsOf(name, scale, editRef.degree).filter((c) => SHAPES_OFFERED.includes(c.alt!)).map((c) => {
+                    const on = chordOf(editRef).name === c.name;
+                    const inKeyChord = c.tones.every((x) => scale.includes(x));
+                    return (
+                      <button key={c.alt} onClick={() => reshape(stillBar, { degree: c.degree, kind: c.kind, alt: c.alt })} aria-pressed={on}
+                        className={`rounded-full border px-3 py-1 ${on ? "border-neutral-800 bg-neutral-800 text-neutral-50"
+                          : `${inKeyChord ? "" : "border-dashed"} border-neutral-300 text-neutral-600 hover:border-neutral-500`}`}>
+                        {c.name}
+                      </button>
+                    );
+                  })}
+                  <span className="text-xs text-neutral-400">dashed: outside the key</span>
+                </div>
+              )}
+
+              <ChordShapes chords={gripRow} current={chord?.name ?? null} fillFor={gripFill}
+                onPick={(n, pick) => {
+                  setGrips({ ...grips, [n]: pick });
+                  const g = gripRow.find((x) => x.chord.name === n)?.shapes[pick]?.grip;
+                  if (g && !running) strum(g.flatMap((f, s) => (f < 0 ? [] : [midiAt(s, f)])), audioCtx().currentTime);
+                }} />
+
+              <Strumming pattern={pattern} setPattern={setPattern} chordsOn={chordsOn} setChordsOn={setChordsOn}
+                clock={player.clock} live={running} />
+              {clickRow}
             </section>
           )}
 
-          {/* Chord tones over the progression, drawn on the neck above. */}
+          {/* What the app plays over the progression, drawn on the neck above. */}
           {practiceCtx && <Practice ctx={practiceCtx} sel={sel} setSel={setSel} />}
         </div>
       )}
 
       {/* Dexterity drills from the key, the mode and the position, as tab against the click. */}
       {note && name && (
-        <div id="practice" className="w-full">
+        <div id="practice" className="w-full scroll-mt-16">
           <Drills
             keyPc={noteIndex(note)}
-            title={`${name} ${mode?.name ?? (shown.length ? "· your notes" : "· root only")}`}
+            title={`${name} ${solo?.label ?? (whole && mode ? mode.name : shown.length ? "· your notes" : "· root only")}`}
             scale={[0, ...shown]}
             lo={lo}
             span={span}
             fillFor={gripFill}
             degreeOf={(pc) => {
               const iv = (pc - noteIndex(note) + 12) % 12;
-              return iv === 0 ? "1" : spelled(iv, shown).label;
+              return iv === 0 ? "1" : spelled(iv, inKey).label;
             }}
             bpm={bpm}
             setBpm={setBpm}
+            swing={swing}
+            clickMode={clickMode}
+            clickRow={clickRow}
             settings={drill}
             setSettings={setDrill}
             stopRef={drillStop}
@@ -669,12 +908,12 @@ function App() {
       {running && (
         <NowBar
           beats={4}
-          beat={beat ? beat.sub : null}
+          beat={beat && !beat.silent ? beat.sub : null}
           countIn={!beat || beat.countIn ? COUNT_OFF - (beat?.sub ?? 0) : null}
-          now={chord
-            ? { big: chord.numeral, sub: chord.name, color: MOOD_FILL[chord.mood] }
+          now={beat?.silent ? { big: "keep going", sub: "you hold the time" } : chord
+            ? { big: chord.numeral, sub: beat?.yours ? `${chord.name} · your turn` : chord.name, color: MOOD_FILL[chord.mood] }
             : { big: name ?? "", sub: mode?.name ?? phrase?.name ?? "" }}
-          next={comingUp
+          next={comingUp && !beat?.silent
             ? { big: comingUp.numeral, sub: comingUp.name, color: MOOD_FILL[comingUp.mood], in: beatsLeft }
             : null}
           where={chordBars.length > 1 ? `bar ${showIdx + 1} of ${chordBars.length}` : null}
@@ -696,40 +935,58 @@ function nextEmpty(bars: Bar[], from: number): number | null {
   return null;
 }
 
+/** A row of choices, one picked. */
+function Choice({ label, options, value, onPick }: {
+  label: string; options: { value: string; label: string }[]; value: string; onPick: (v: string) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-1 text-sm" role="group" aria-label={label}>
+      <span className="mr-1 text-xs font-bold tracking-wide text-neutral-500 uppercase">{label}</span>
+      {options.map((o) => (
+        <button key={o.value} onClick={() => onPick(o.value)} aria-pressed={value === o.value}
+          className={`rounded-full px-3 py-1 transition-colors ${
+            value === o.value ? "bg-neutral-800 text-neutral-50" : "text-neutral-500 hover:text-neutral-800"}`}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /**
- * The key's root and every interval switched on, each coloured by its own
- * mood. With a chord in play the chord's notes keep their full colour over
- * the paled key, its root ringed. The tonic is always a black circle.
+ * The notes being played, each coloured by its mood in the key; the tonic is
+ * always black. With a chord in play its notes keep their full colour over
+ * the paled rest, its root ringed.
  *
- * Inside the position the notes are counted from the chord instead of the
- * key, so the arpeggio reads straight off the board. Outside it the key keeps
- * its own numbers. While the chord tones are showing, the neck steps back:
- * everything stays named, but faint, so the chord's own notes lead.
+ * Every number on the neck counts from the same place: the chord playing, or
+ * the key. `extra` are the key's notes left out of a pentatonic, shown very
+ * faint so you can see what the mode would add. While a phrase is showing the
+ * neck steps back so the phrase leads.
  */
-function neckDots(
-  key: NoteName, keyName: string, shown: number[], homeTones: number[], chord: DiatonicChord | null,
-  lookedPc: number | null, quiet: boolean, box: { lo: number; span: number } | null,
-  formula: { tones: { semis: number; label: string }[] } | null,
-): FbNote[] {
-  const on = shown.map((s) => spelled(s, shown));
+function neckDots({ key, keyName, shown, extra, homeTones, chord, lookedPc, quiet, frames, byChord, formula }: {
+  key: NoteName; keyName: string; shown: number[]; extra: number[]; homeTones: number[]; chord: DiatonicChord | null;
+  lookedPc: number | null; quiet: boolean; frames: { lo: number; span: number }[]; byChord: boolean;
+  formula: { tones: { semis: number; label: string }[] } | null;
+}): FbNote[] {
+  const all = [...shown, ...extra];
+  const on = all.map((s) => spelled(s, all));
   const semis = [0, ...on.map((iv) => iv.semis)];
   const labels = [keyName, ...on.map((iv) => iv.label)];
-  const inBox = (f: number) => !!box && ((f >= box.lo && f < box.lo + box.span) || (f === 0 && box.lo <= 1));
+  const inside = (f: number) => frames.some((b) => (f >= b.lo && f < b.lo + b.span) || (f === 0 && b.lo <= 1));
   return fretNotesFor(key, semis, labels, MAX_FRET).map((n) => {
     const iv = (n.pc - noteIndex(key) + 12) % 12;
     const mood = noteMood(iv, homeTones);
-    const inside = inBox(n.fret);
-    const ofChord = chord ? (iv - chord.semis + 12) % 12 : null;
-    const label = inside && ofChord !== null
+    const here = inside(n.fret);
+    const ofChord = byChord && chord ? (iv - chord.semis + 12) % 12 : null;
+    const label = ofChord !== null
       ? formula?.tones.find((t) => t.semis === ofChord)?.label ?? AROUND[ofChord]
       : n.degree;
     // Every copy of the note being looked at is ringed: that's the map.
     const base = { string: n.string, fret: n.fret, label, halo: n.pc === lookedPc };
+    if (extra.includes(iv)) return { ...base, fill: MOOD_TINT[mood], fade: chord?.tones.includes(iv) && here ? 0.6 : 0.3 };
     const tone = !!chord && chord.tones.includes(iv);
-    const fade = quiet ? (inside ? (tone ? 0.75 : 0.45) : 0.32) : inside || !box ? 1 : 0.6;
-    if (iv === 0) {
-      return { ...base, fill: INK, fade, ring: chord?.tones.includes(0) ? MOOD_FILL.home : undefined };
-    }
+    const fade = quiet ? (here ? (tone ? 0.75 : 0.5) : 0.32) : here ? 1 : 0.6;
+    if (iv === 0) return { ...base, fill: INK, fade, ring: tone ? MOOD_FILL.home : undefined };
     if (!chord) return { ...base, fill: MOOD_FILL[mood], fade };
     if (!tone) return { ...base, fill: MOOD_TINT[mood], fade };
     return { ...base, fill: MOOD_FILL[mood], fade, ring: iv === chord.semis ? INK : undefined };

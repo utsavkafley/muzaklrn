@@ -572,6 +572,13 @@ export interface Tick {
   count: number;
 }
 
+/** How far a swung offbeat is pushed late, as a share of an eighth: a third lands it on the last triplet. */
+export const SWING = 1 / 3;
+
+/** Where a point in a beat (0 to 1) falls once swung: the first half stretched, the second squeezed. */
+export const swung = (x: number, swing: number) =>
+  (x <= 0.5 ? x * (1 + swing) : (1 + swing) / 2 + (x - 0.5) * (1 - swing));
+
 /**
  * Lookahead scheduler (the classic "A Tale of Two Clocks" pattern).
  * Calls schedule(tick) ~0.2s ahead of time; caller makes sounds at tick.when
@@ -581,6 +588,8 @@ export class Metronome {
   bpm = 90;
   beatsPerBar = 4;
   subsPerBeat = 1; // 1 = quarters, 2 = eighths, 3 = triplets, 4 = sixteenths
+  /** 0 is straight; SWING pushes the offbeats late. Triplets are left alone. */
+  swing = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private nextTime = 0;
   private count = 0;
@@ -632,11 +641,13 @@ export class Metronome {
     const until = ac.currentTime + this.horizon;
     while (this.nextTime < until) {
       const subsPerBar = this.beatsPerBar * this.subsPerBeat;
+      const x = (this.count % this.subsPerBeat) / this.subsPerBeat;
+      const late = this.subsPerBeat % 2 === 0 ? (swung(x, this.swing) - x) * (60 / this.bpm) : 0;
       const tick: Tick = {
         sub: this.count % subsPerBar,
         subsPerBeat: this.subsPerBeat,
         beatsPerBar: this.beatsPerBar,
-        when: this.nextTime,
+        when: this.nextTime + late,
         count: this.count,
       };
       if (tick.sub % this.subsPerBeat === 0) {

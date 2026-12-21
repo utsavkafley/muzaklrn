@@ -219,7 +219,9 @@ function Ghosts({ geo, notes, lands, faded, colorOf, outside, numbered }: {
               <Arrowhead from={x.tech === "bend" ? p : tip} to={x.tech === "bend" ? tip : p} />
               <text x={tip.x + (geo.vertical ? 0 : 9)} y={tip.y + (geo.vertical ? -9 : 4)} fontSize={10} fontWeight={700}
                 textAnchor="middle" fill={INK}>{semis === 1 ? "½" : semis === 2 ? "1" : `${semis / 2}`}</text>
-              <circle cx={target.x} cy={target.y} r={R + 3} fill="none" stroke={INK} strokeWidth={1.25} strokeDasharray="2 2" />
+              {x.to <= geo.maxFret && (
+                <circle cx={target.x} cy={target.y} r={R + 3} fill="none" stroke={INK} strokeWidth={1.25} strokeDasharray="2 2" />
+              )}
             </g>
           );
         }
@@ -329,7 +331,7 @@ function Live({ geo, e, now, colorOf, part }: {
         <text x={p.x} y={p.y + R * 0.38} fontSize={R} fontWeight={700} textAnchor="middle" fill={inkOn(fill)}>{e.label}</text>
       )}
       {/* Where a slide or bend is headed, kept in view as it travels. */}
-      {e.to !== undefined && (e.tech === "slide" || e.tech === "bend") && prog < 1 && (
+      {e.to !== undefined && e.to <= geo.maxFret && (e.tech === "slide" || e.tech === "bend") && prog < 1 && (
         <circle {...xy(pos(e.string, e.to))} r={R + 3} fill="none" stroke={INK} strokeWidth={1.5} strokeDasharray="2 2" />
       )}
     </g>

@@ -217,7 +217,9 @@ export function buildChord(keyName: string, scale: number[], ref: ChordRef): Dia
 
   // The mood rule, on scale degrees: the home chord is degrees 1, 3 and 5.
   if (degree === 0) return { ...chord, mood: "home", why: "is home" };
-  const shared = degs.filter((d) => d === 0 || d === 2 || d === 4);
+  // Judged on the triad: a 7th colours a chord without moving it, so IVmaj7
+  // has left home just as IV has, though its 7th happens to be a home note.
+  const shared = degs.slice(0, 3).filter((d) => d === 0 || d === 2 || d === 4);
   if (shared.length >= 2) {
     return { ...chord, mood: "home", why: `shares ${shared.map(noteName).join(" and ")} with home` };
   }
@@ -256,9 +258,12 @@ function buildAltered(keyName: string, scale: number[], degree: number, shape: A
   };
   const home = [scale[0], scale[2], scale[4]];
   const homeName = (t: number) => spellInterval(keyName, t, scale.indexOf(t));
-  const shared = tones.filter((t) => home.includes(t));
+  const shared = tones.slice(0, 3).filter((t) => home.includes(t));
   if (degree === 0 && shared.length >= 2 && tones.every((t) => scale.includes(t))) {
     return { ...chord, mood: "home", why: "is home" };
+  }
+  if (semis === 5 && (shape === "7" || shape === "9") && !scale.includes(3)) {
+    return { ...chord, mood: "away", why: `is the blues IV: its ♭7, ${spellTone(3)}, is the key's own blue note` };
   }
   const outside = tones.findIndex((t) => !scale.includes(t));
   if (outside >= 0) {

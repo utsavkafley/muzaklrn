@@ -25,6 +25,8 @@ interface Props {
   bpm: number;
   setBpm: (bpm: number) => void;
   onStop: () => void;
+  /** One more button, beside the tempo. */
+  extra?: React.ReactNode;
 }
 
 /**
@@ -34,7 +36,7 @@ interface Props {
  * Once the click starts this is the only part of the page you need, so it
  * follows you down the page rather than scrolling away.
  */
-export default function NowBar({ beats, beat, countIn, now, next, where, bpm, setBpm, onStop }: Props) {
+export default function NowBar({ beats, beat, countIn, now, next, where, bpm, setBpm, onStop, extra }: Props) {
   const live = countIn === null;
   // The controls sit beside the chord where there's room, and drop to a row
   // of their own on a phone rather than squeezing it out.
@@ -49,6 +51,7 @@ export default function NowBar({ beats, beat, countIn, now, next, where, bpm, se
         <button onClick={() => setBpm(bpm + 5)} aria-label="faster"
           className="h-9 w-8 rounded-r-full text-lg text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900">+</button>
       </div>
+      {extra}
       <button onClick={onStop} aria-label="stop"
         className="h-9 rounded-full bg-amber-400 px-4 text-sm font-bold text-neutral-950 hover:bg-amber-300">
         stop

@@ -1,6 +1,7 @@
 // Notes written on real strings and frets, so a bend or a slide is a
 // physical thing the neck can show, and laid on the audio clock to play.
 
+import { swung } from "./audio";
 import { midiAt } from "./theory";
 
 export type Tech = "hammer" | "pull" | "slide" | "bend" | "release" | "vibrato";
@@ -41,14 +42,16 @@ export function steps(notes: RiffNote[]): number[] {
 export const barsOf = (notes: RiffNote[]) => Math.max(1, Math.floor(Math.max(0, ...notes.map((x) => x.at)) / 8) + 1);
 
 /** Lay a bar of riff notes on the audio clock, from `barStart`. */
-export function timeline(notes: RiffNote[], barStart: number, secPerEighth: number): RiffEvent[] {
+export function timeline(notes: RiffNote[], barStart: number, secPerEighth: number, swing = 0): RiffEvent[] {
+  /** Eighths from the top of the bar, with the offbeats swung. */
+  const time = (at: number) => (Math.floor(at / 2) + swung((at % 2) / 2, swing)) * 2 * secPerEighth;
   const last: Record<number, number> = {};
   const order = steps(notes);
   return notes.map((x, i) => {
     const ev = {
       ...x,
-      start: barStart + x.at * secPerEighth,
-      end: barStart + (x.at + x.len) * secPerEighth,
+      start: barStart + time(x.at),
+      end: barStart + time(x.at + x.len),
       from: last[x.string],
       order: order[i],
     };

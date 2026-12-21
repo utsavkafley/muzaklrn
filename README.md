@@ -6,22 +6,20 @@ Guitar practice: a key, its modes, the chords they build, and how each one feels
 
 One page, built around a key:
 
-- **Note** — type a root (`bb`, `F#`); it lights up across the neck.
-- **Modes and intervals** — pick a mode or toggle intervals; each mode shows the mood of its seven chords under its name.
-- **Chords** — the seven chords the scale builds, coloured by mood: **home** (at rest), **away** (left home), **tension** (pulls back). Hover one for a full shape and a three-string grip.
-- **Progression** — tap chords into bars, add bars as you need them, load a mode's vamp, and play it over a counted-in metronome. The neck keeps the key and marks the playing chord's notes as diamonds.
-- **Fingerings** — hover any chord for its common shapes, one at a time (‹ › or the arrow keys): open, both barres, three-string grips.
-- **Changing chords** — hold a bar to turn its chord into any shape on the same root, in the key or out of it (ii → II7 leans into V).
-- **Saved progressions** — kept in this browser with their key, mode and tempo.
-- **Practice** — one hand position (five frets, moved with ‹ ›) and a ladder of three steps over the progression, played with space:
-  1. **Chord tones** — each chord's notes inside the position, each bar starting on the note nearest where the last ended; the ringed "next" note is where the next chord begins.
-  2. **Shapes** — each chord as the nearest three-string triad shape.
-  3. **Phrases** — riffs and licks for the mode, easiest first, with techniques animated on the neck.
+- **Key and mode** — the mode builds the chords. Each is described as the pentatonic you know plus two notes.
+- **Play** — what's under your fingers: the whole mode, or the minor pentatonic, major pentatonic or blues scale on the same root. The chords don't change; the mode's other notes stay on the neck as pale dots.
+- **Position** — the five boxes for a pentatonic; otherwise five frets, named for the open-chord shape they sit around.
+- **Today's 15 minutes** — hands, rhythm, connecting boxes, improvising. Each step sets the page up in your key and counts itself down.
+- **The neck** — tap any note for what it is, how it feels and where else it lives. Numbers count from the chord playing or from the key.
+- **Progression** — tap chords into bars, or start from a preset (12-bar blues is under Mixolydian). Any bar can become another chord on its root, in the key or out of it. Each chord shows a shape; the app strums the one you see.
+- **Strumming** — six patterns, drawn as the hand moves. "I'll strum" mutes the app's chords.
+- **Click** — every beat, 2 and 4, only the 1, or two bars on and two bars of silence. Straight or swung.
+- **Play over it** — backing only (with a limit to improvise inside), chord tones, triad shapes, connect boxes, or licks. Trade leaves you the same number of bars to answer in.
+- **Drill it as tab** — the scale from root to root, with picking marked. Press "clean" when a time round was even: it notes the tempo and adds 5.
 
-  "Your turn" trades bars with the app. The circle of fifths opens beside the mode picker as reference.
-- **The neck** — hover or tap any note for what it is in the key, how it feels, its job in the chord, and where else it lives (every copy is ringed).
+Colours: a note of the home chord is home, a note a half step from the tonic is tension, the rest is away. A chord whose triad has two home notes is home; one with a tension note is tension. A 7th never changes a chord's colour.
 
-Every colour means the same thing everywhere: a note of the home chord is home, a note a half step from the tonic is tension, the rest is away. A chord with two home notes is home; one with a tension note is tension.
+The session, the days practised and the best clean tempos are kept in this browser.
 
 ## Run it
 
