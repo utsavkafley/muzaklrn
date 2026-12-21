@@ -1,9 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import BeatLine from "@/components/BeatLine";
+import BarTab from "@/components/BarTab";
 import Fretboard, { FbNote, FretGeo } from "@/components/Fretboard";
-import ProgressionStrip from "@/components/ProgressionStrip";
 import RiffLayer from "@/components/RiffLayer";
 import { HandFrame, HandTint } from "@/components/HandWindow";
 import { Metronome, SWING, Voice, audioCtx, click, pluck, sticks, strumNoise } from "@/lib/audio";
@@ -17,22 +16,22 @@ import { Bar, presetsFor } from "@/lib/progressions";
 import { fretTip } from "@/lib/fretTips";
 import { RiffNote, barsOf } from "@/lib/riffs";
 import { barOf, usePhrasePlayer } from "@/lib/usePhrasePlayer";
-import Practice from "@/components/practice/Practice";
 import Drills from "@/components/Drills";
-import NowBar from "@/components/NowBar";
+import Sheet, { rowStart } from "@/components/Sheet";
+import Transport, { Time } from "@/components/Transport";
+import { Check, Pick, Pills, Tip } from "@/components/ui";
 import { reveal } from "@/lib/reveal";
-import { useTapTempo } from "@/lib/useTapTempo";
 import Routine, { RoutineStep } from "@/components/Routine";
 import Strumming from "@/components/Strumming";
 import ChordShapes from "@/components/ChordShapes";
-import { PlaySel, fixSel, phraseOf } from "@/components/practice/steps";
+import { PlayOptions, PlaySel, fixSel, phraseOf } from "@/components/practice/steps";
 import { Phrase, PracticeCtx } from "@/components/practice/types";
 import { homeFret } from "@/lib/shapes";
 import { SPAN, windowFrets } from "@/lib/lines";
 import { formulaOf } from "@/lib/compass";
 import { DrillSettings } from "@/lib/drills";
 import { fingeringsFor } from "@/lib/fingerings";
-import { CLICKS, ClickMode, PATTERNS, clickOn, hitAt, patternOf, silentBar } from "@/lib/groove";
+import { ClickMode, PATTERNS, clickOn, hitAt, patternOf, silentBar } from "@/lib/groove";
 import { CHALLENGES } from "@/lib/licks";
 import { dayNumber } from "@/lib/log";
 import { Position, SLIDE_STRINGS, SOLOS, boxKind, boxShape, boxesFor, neighbours, shapeAt, soloOf } from "@/lib/solo";
@@ -83,20 +82,28 @@ export default function Page() {
   // drawn in the browser only; the server sends the heading.
   const client = useSyncExternalStore(noSubscribe, () => true, () => false);
   return (
-    <div className="mx-auto flex max-w-4xl flex-col items-center gap-8 px-4 pt-8 pb-32 sm:gap-10 sm:pt-12">
-      <header className="text-center">
-        <h1 className="text-3xl font-bold text-neutral-900">muzaklrn</h1>
-        <p className="mt-1 text-sm text-neutral-600">
-          Pick a key, press play, and play along. Or let today&apos;s 15 minutes set it up for you.
-        </p>
-      </header>
-      {client ? <App /> : <p className="text-sm text-neutral-400">Loading…</p>}
+    <div className="mx-auto flex max-w-5xl flex-col items-center gap-5 px-4 pt-4 pb-56 sm:pb-32">
+      {client ? <App /> : <h1 className="w-full text-lg font-bold text-neutral-900">muzaklrn</h1>}
     </div>
   );
 }
 
+/** Settings live in panels under the sheet, one open at a time. */
+type Panel = "chords" | "shapes" | "strum" | "lead" | "notes";
+const PANELS: { value: Panel; label: string }[] = [
+  { value: "chords", label: "Chords" },
+  { value: "shapes", label: "Shapes" },
+  { value: "strum", label: "Strum" },
+  { value: "lead", label: "Lead" },
+  { value: "notes", label: "Notes" },
+];
+
 function App() {
   const [initial] = useState(() => loadSession(canBuild));
+  /** Playing over a progression, or drilling the scale. */
+  const [view, setView] = useState<"jam" | "drill">("jam");
+  /** The panel open; with nothing in the progression yet, the one that fills it. */
+  const [panel, setPanel] = useState<Panel | null>(initial.bars.some((b) => b.length) ? null : "chords");
   const [text, setText] = useState(() => asKey(initial.key) ?? "C");
   const note = parseNote(text);
   const name = spellNote(text);
@@ -191,6 +198,7 @@ function App() {
   };
 
   const pickBar = (i: number) => {
+    if (!bars[i].length) setPanel("chords");
     setViewBar(i);
     setTarget(i);
   };
@@ -225,11 +233,8 @@ function App() {
   };
 
   // ---- the one tempo: the metronome, the progression and the drills all use it ----
-  const [bpmText, setBpmText] = useState(String(initial.bpm));
-  const parsedBpm = parseInt(bpmText, 10);
-  const bpm = Number.isFinite(parsedBpm) ? clampBpm(parsedBpm) : 90;
-  const setBpm = (n: number) => setBpmText(String(clampBpm(n)));
-  const tapTempo = useTapTempo(setBpm);
+  const [bpm, setBpmRaw] = useState(() => clampBpm(initial.bpm));
+  const setBpm = (n: number) => setBpmRaw(clampBpm(n));
 
   // ---- the groove: the right hand, the click, and the feel ----
   const [swing, setSwing] = useState(initial.swing);
@@ -238,6 +243,8 @@ function App() {
   const [chordsOn, setChordsOn] = useState(initial.chordsOn);
   /** Number the notes from the chord playing, or always from the key. */
   const [count, setCount] = useState(initial.count);
+  const [showNext, setShowNext] = useState(initial.showNext);
+  const time: Time = { bpm, setBpm, click: clickMode, setClick: setClickMode, swing, setSwing };
   const groove = useRef({ clickMode, pattern, chordsOn, trade: sel.trade });
   useEffect(() => {
     groove.current = { clickMode, pattern, chordsOn, trade: sel.trade };
@@ -245,12 +252,12 @@ function App() {
 
   // Everything above is the session: kept so a reload comes back to it.
   useEffect(() => {
-    saveSession({ key: text, shown, base, kind, bars, bpm, swing, click: clickMode, pattern, chordsOn, count, grips, lo: loPick, sel, drill });
-  }, [text, shown, base, kind, bars, bpm, swing, clickMode, pattern, chordsOn, count, grips, loPick, sel, drill]);
+    saveSession({ key: text, shown, base, kind, bars, bpm, swing, click: clickMode, pattern, chordsOn, count, showNext, grips, lo: loPick, sel, drill });
+  }, [text, shown, base, kind, bars, bpm, swing, clickMode, pattern, chordsOn, count, showNext, grips, loPick, sel, drill]);
 
   const [running, setRunning] = useState(false);
-  /** The beat sounding now (0-3), whether it is still the count-in, and which bar and half of it is playing (bar -1 for none). */
-  const [beat, setBeat] = useState<{ sub: number; countIn: boolean; bar: number; half: number; silent: boolean; yours: boolean } | null>(null);
+  /** The beat sounding now (0-3), whether it is still the count-in, which bar and half of it is playing (bar -1 for none), bars since the count-in, the bar's place among those with chords, and the bar of the phrase. */
+  const [beat, setBeat] = useState<{ sub: number; countIn: boolean; bar: number; half: number; silent: boolean; yours: boolean; n: number; idx: number; part: number } | null>(null);
 
   const met = useRef<Metronome | null>(null);
   const voices = useRef<Voice[]>([]);
@@ -268,7 +275,7 @@ function App() {
   const phraseNow = useRef<Phrase | null>(null);
   /** The neck, brought into view when the click starts. */
   const neckRef = useRef<HTMLDivElement>(null);
-  /** Stops the drills' own click when the progression's starts. */
+  /** Stops the drill, which keeps its own click. */
   const drillStop = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -306,7 +313,6 @@ function App() {
   };
 
   const start = () => {
-    drillStop.current?.();
     if (!met.current) met.current = new Metronome();
     const m = met.current;
     m.bpm = bpm;
@@ -359,29 +365,31 @@ function App() {
         strummed.current.forEach((v) => v.stop(t.when));
         strummed.current = [];
       }
+      if (!onBeat) return;
+      const all = ph ? ph.notesFor(b ? b.chord : null, idx) : [];
+      const part = countIn ? 0 : barNum % barsOf(all);
       if (t.sub === 0) {
         // A phrase may run several bars: play the part this bar is on.
-        let notes: RiffNote[] = [];
-        let part = 0;
-        if (!countIn && ph) {
-          const all = ph.notesFor(b ? b.chord : null, idx);
-          part = barNum % barsOf(all);
-          notes = barOf(all, part);
-        }
+        const notes = countIn ? [] : barOf(all, part);
         player.bar({ start: t.when, secPerEighth: 60 / m.bpm / 2, countIn, yours, part, swing: m.swing, silent },
           !countIn && ph && !yours && !silent ? notes : null);
       }
       if (voices.current.length > 200) voices.current = voices.current.slice(-200);
-      if (!onBeat) return;
       // Ticks are scheduled ahead; move the display when the sound lands.
-      const beatNow = { sub: beatNum, countIn, bar: b ? b.bar : -1, half, silent, yours };
+      const beatNow = { sub: beatNum, countIn, bar: b ? b.bar : -1, half, silent, yours, n: barNum, idx, part };
       const delay = Math.max(0, (t.when - audioCtx().currentTime) * 1000);
       timers.current.push(setTimeout(() => setBeat(beatNow), delay));
       if (timers.current.length > 32) timers.current = timers.current.slice(-32);
     };
     m.start();
     setRunning(true);
-    reveal(neckRef.current);
+    const neck = neckRef.current;
+    if (neck && window.innerWidth < 640) {
+      // Stood up on a phone the neck is taller than the screen: go to the hand, a fret above it.
+      const r = neck.getBoundingClientRect();
+      const top = Math.max(0, Math.min(...frames.map((f) => f.lo)) - 2) / (MAX_FRET + 1);
+      window.scrollTo({ top: window.scrollY + r.top + r.height * top - 64, behavior: "smooth" });
+    } else reveal(neck);
   };
 
   // Tempo edits land on the running click straight away.
@@ -409,7 +417,6 @@ function App() {
     ? bars[shownBar][running && playing ? playing.half : 0] ?? bars[shownBar][0]
     : running ? null : held;
   const chord = name && scale && shownRef ? chordOf(shownRef) : null;
-  const mood: Mood | null = running && chord ? chord.mood : null;
 
   // The chords in playing order, so the band at the foot of the screen can
   // say what's coming and count you into it.
@@ -477,9 +484,6 @@ function App() {
   };
   const phraseNotes = phrase ? phrase.notesFor(chord, showIdx) : [];
   const targets = phrase?.targetAfter?.(showIdx) ?? [];
-  const phraseBars = barsOf(phraseNotes);
-  const hitsByPart = Array.from({ length: phraseBars }, (_, k) =>
-    phraseNotes.filter((x) => x.at >= k * 8 && x.at < k * 8 + 8).map((x) => x.at - k * 8));
   /** Where the hand goes: the position picked, unless the phrase has its own. */
   const frames = phrase?.frames ?? [{ lo, span }];
   const pair = sel.as === "connect" && boxes ? neighbours(boxes, lo) : null;
@@ -496,13 +500,23 @@ function App() {
   // A written phrase is the same over every chord, so there it would only be in the way.
   const nextUp = !phrase?.fixed && chordBars.length > 1 && shownBar >= 0
     ? chordBars[(showIdx + 1) % chordBars.length][0] : null;
-  const nextChord = nextUp && note
+  const nextChord = nextUp && note && showNext
     ? {
       name: nextUp.name,
       tones: Array.from({ length: 6 }, (_, s) => windowFrets(lo, span).map((f) => ({ string: s, fret: f }))).flat()
         .filter((x) => nextUp.tones.includes((pitchAt(x.string, x.fret) - noteIndex(note) + 12) % 12)),
     }
     : null;
+
+  // The line as tab. One made from the progression sits under its chords, bar
+  // by bar; a written phrase, or a chord on its own, has its own bars.
+  const overChords = !!phrase && !phrase.fixed && chordBars.length > 0;
+  const lines = !phrase ? []
+    : overChords ? chordBars.map((cs, i) => phrase.notesFor(cs[0], i))
+      : Array.from({ length: barsOf(phraseNotes) }, (_, k) => barOf(phraseNotes, k));
+  const sheetTab = bars.map((b, i) => (overChords && b.length ? lines[bars.slice(0, i).filter((x) => x.length).length] : null));
+  const lineAt = beat ? (overChords ? beat.idx : beat.part) : 0;
+  const tabNow = running && beat && !beat.countIn && !beat.silent ? { n: beat.n, yours: beat.yours } : null;
 
   useEffect(() => {
     phraseNow.current = phrase;
@@ -511,7 +525,8 @@ function App() {
   const overlay = practiceCtx
     ? (geo: FretGeo) => (
       <>
-        {frames.map((f, i) => <HandFrame key={i} geo={geo} lo={f.lo} span={f.span} />)}
+        {/* The tint says where the hand is; two boxes overlap, so there each gets an outline. */}
+        {frames.length > 1 && frames.map((f, i) => <HandFrame key={i} geo={geo} lo={f.lo} span={f.span} />)}
         <RiffLayer geo={geo} notes={phraseNotes} lands={phrase?.lands} events={player.events}
           live={running || player.previewing} colorOf={gripFill} outside={outsideLabel}
           numbered={phrase?.numbered !== false} targets={targets}
@@ -559,368 +574,264 @@ function App() {
         ? { ...sel, as: "connect", trade: true, slide: SLIDE_STRINGS[day % SLIDE_STRINGS.length].value }
         : { ...sel, as: "backing", challenge: day % CHALLENGES.length });
     }
-    // After the page has redrawn with it all in place.
-    setTimeout(() => document.getElementById(step === "drill" ? "practice" : step === "rhythm" ? "strum" : "neck")
-      ?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+    setView(step === "drill" ? "drill" : "jam");
+    if (step !== "drill") setPanel(step === "rhythm" ? "strum" : "lead");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
-
-  const selectCls = "rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base font-bold text-neutral-900 focus:border-amber-500";
-
-  /** The click and the feel, shared by the progression and the drills, so shown with both. */
-  const clickRow = (
-    <div className="space-y-1">
-      <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
-        <Choice label="Click" options={CLICKS} value={clickMode} onPick={(v) => setClickMode(v as ClickMode)} />
-        <label className="flex items-center gap-1.5 text-sm text-neutral-700">
-          <input type="checkbox" checked={swing} onChange={(e) => setSwing(e.target.checked)} className="h-4 w-4 accent-neutral-800" />
-          swing
-        </label>
-      </div>
-      <p className="text-center text-xs text-neutral-500">{CLICKS.find((c) => c.value === clickMode)?.tip}</p>
-    </div>
-  );
 
   return (
     <>
-      {/* The mood of the bar playing, across the top of the page. */}
-      <div aria-hidden className="fixed inset-x-0 top-0 h-1.5 transition-colors duration-300"
-        style={{ background: mood ? MOOD_FILL[mood] : "transparent" }} />
+      <Routine onSetup={setUp} onDone={() => { stop(); drillStop.current?.(); }}>
+        <h1 className="text-lg font-bold text-neutral-900">muzaklrn</h1>
+        <Pills label="view" options={[{ value: "jam", label: "Jam" }, { value: "drill", label: "Drill" }]} value={view}
+          onPick={(v) => { stop(); setView(v as "jam" | "drill"); }} />
+      </Routine>
 
-      <section aria-label="key, mode, position and tempo" className="w-full space-y-4">
-        <div className="flex flex-wrap items-end justify-center gap-x-3 gap-y-3 sm:gap-x-5">
-          <label className="flex flex-col gap-1 text-xs font-bold tracking-wide text-neutral-500 uppercase">
-            Key
-            <select value={text} onChange={(e) => { setText(e.target.value); setLoPick(null); setPinned(null); }} className={selectCls}>
-              {KEYS.map((k) => <option key={k} value={k}>{spellNote(k)}</option>)}
-            </select>
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-bold tracking-wide text-neutral-500 uppercase">
-            Mode
-            <select value={mode?.id ?? "custom"} className={`${selectCls} max-w-56 sm:max-w-none`}
-              onChange={(e) => {
-                const m = MODES.find((x) => x.id === e.target.value);
-                if (!m) return;
-                setBase(m.intervals.slice(1));
-                // A pentatonic on the neck stays there; only the chords change.
-                if (!solo) setShown(m.intervals.slice(1));
-              }}>
-              {MODES.map((m) => <option key={m.id} value={m.id}>{m.name}{m.alias ? ` (${m.alias})` : ""}</option>)}
-              {!mode && <option value="custom" disabled>your own notes</option>}
-            </select>
-          </label>
-          <div className="flex flex-col gap-1">
-            <span id="tempo-l" className="text-xs font-bold tracking-wide text-neutral-500 uppercase">Tempo</span>
-            <div className="flex items-center gap-2" role="group" aria-labelledby="tempo-l">
-              <input
-                value={bpmText}
-                onChange={(e) => setBpmText(e.target.value.replace(/\D/g, "").slice(0, 3))}
-                onBlur={() => setBpmText(String(bpm))}
-                aria-label="tempo in beats per minute"
-                inputMode="numeric"
-                autoComplete="off"
-                className="w-16 rounded-lg border border-neutral-300 bg-white px-2 py-2 text-center text-base font-bold tabular-nums text-neutral-900 focus:border-amber-500"
-              />
-              <span className="text-sm text-neutral-500">bpm</span>
-              <button onClick={tapTempo} title="tap a few times in time to set the tempo"
-                className="rounded-lg border border-neutral-300 px-3 py-2 text-sm text-neutral-600 hover:border-neutral-500">tap tempo</button>
-            </div>
-          </div>
-          <button
-            onClick={running ? stop : start}
-            aria-pressed={running}
-            className={`flex h-11 items-center gap-2 rounded-full px-5 text-sm font-bold transition-colors ${
-              running ? "bg-amber-400 text-neutral-950" : "bg-neutral-800 text-neutral-50 hover:bg-neutral-700"
-            }`}
-          >
-            <MetronomeIcon />
-            {running ? "Stop" : "Play"}
-          </button>
-        </div>
-
-        {!note && (
-          <p role="alert" className="text-center text-sm font-bold text-rose-700">
-            “{text}” isn&apos;t a note name. Pick a key from the list.
-          </p>
-        )}
-
-        {mode && (
-          <div className="mx-auto max-w-2xl space-y-1 text-center text-sm text-neutral-600">
-            <p>
-              <b className="text-neutral-900">{name} {mode.name}</b>: {mode.vibe}{" "}
-              {mode.dropped
-                ? <>The {parentLabel(mode)} plus the <b>{mode.added.join(" and ")}</b>, with its {mode.dropped} flattened to <b>{mode.character}</b>.</>
-                : <>It&apos;s the {parentLabel(mode)} plus the <b>{mode.added.join(" and ")}</b>; the <b>{mode.character}</b> gives it its sound.</>}
-            </p>
-            <p className="hidden text-neutral-500 sm:block">{mode.tidbit}</p>
-          </div>
-        )}
-
+      {/* What you're playing, as a title you can change, and where on the neck. */}
+      <section aria-label="key, scale and position" className="flex w-full flex-wrap items-baseline gap-x-5 gap-y-2">
+        <Pick big label="key" display={name ?? text} options={KEYS.map((k) => ({ value: k, label: spellNote(k) ?? k }))} value={text}
+          onPick={(k) => { setText(k); setLoPick(null); setPinned(null); }} />
+        <Pick big label="mode" display={mode?.name ?? "Your own notes"} value={(mode?.id ?? "custom") as string}
+          options={[
+            ...MODES.map((m) => ({ value: m.id as string, label: `${m.name}${m.alias ? ` (${m.alias})` : ""}` })),
+            ...(mode ? [] : [{ value: "custom", label: "your own notes", disabled: true }]),
+          ]}
+          onPick={(id) => {
+            const m = MODES.find((x) => x.id === id);
+            if (!m) return;
+            setBase(m.intervals.slice(1));
+            // A pentatonic on the neck stays there; only the chords change.
+            if (!solo) setShown(m.intervals.slice(1));
+          }} />
         {/* What to play over the chords: the whole mode, or a pentatonic or blues scale on the same root. */}
-        <Choice label="Play" options={[
-          { value: "mode", label: mode ? `all of ${mode.name}` : "the whole scale" },
-          ...SOLOS.map((x) => ({ value: x.id as string, label: x.label })),
-        ]} value={whole ? "mode" : solo?.id ?? ""}
+        <Pick label="scale to play" value={(whole ? "mode" : solo?.id ?? "custom") as string}
+          options={[
+            { value: "mode", label: "whole scale" },
+            ...SOLOS.map((x) => ({ value: x.id as string, label: x.label })),
+            ...(whole || solo ? [] : [{ value: "custom", label: "your own notes", disabled: true }]),
+          ]}
           onPick={(id) => { setShown(SOLOS.find((x) => x.id === id)?.notes ?? base); setLoPick(null); setPinned(null); }} />
-        {solo && (
-          <p className="text-center text-xs text-neutral-500">
-            The chords still come from {name} {mode?.name ?? "your scale"}. The pale dots are its other notes.
-          </p>
-        )}
-
-        {/* The position: one per scale note on the low E string. */}
-        {note && (
-          <div className="flex flex-wrap items-center justify-center gap-1.5" role="group" aria-label="position on the neck">
-            <span className="mr-1 text-xs font-bold tracking-wide text-neutral-500 uppercase">Position</span>
-            {positions.map((p) => (
-              <button key={p.lo} onClick={() => setLoPick(p.lo)} aria-pressed={p.lo === lo}
-                title={p.box && boxes_ ? boxShape(boxes_, p.box) : undefined}
-                className={`rounded-full px-3 py-1 text-sm tabular-nums transition-colors ${
-                  p.lo === lo ? "bg-neutral-800 text-neutral-50" : "border border-neutral-200 text-neutral-600 hover:border-neutral-400"}`}>
-                {p.name} <span className="opacity-60">{p.lo}–{p.lo + p.span - 1}</span>{p.lo === homePos.lo ? " · home" : ""}
+        {/* The position: one per scale note on the low E string. Only the one picked spells itself out. */}
+        <div className="-ml-2.5 flex flex-wrap items-center gap-0.5 sm:ml-auto" role="group" aria-label="position on the neck">
+          {positions.map((p) => {
+            const frets = `${p.lo}–${p.lo + p.span - 1}`;
+            return (
+              <button key={p.lo} onClick={() => setLoPick(p.lo)} aria-pressed={p.lo === lo} aria-label={`${p.name}, frets ${frets}`}
+                title={`${p.name}${p.box && boxes_ ? `, ${boxShape(boxes_, p.box)}` : ""}, frets ${frets}${p.lo === homePos.lo ? ", home" : ""}`}
+                className={`rounded-full px-2.5 py-1 text-sm tabular-nums transition-colors ${
+                  p.lo === lo ? "bg-neutral-200 text-neutral-900" : "text-neutral-500 hover:text-neutral-900"}`}>
+                {p.lo === lo ? <>{p.name} <span className="text-neutral-500">{frets}</span></> : p.box ?? frets}
               </button>
-            ))}
-          </div>
-        )}
-
-        <div className="flex justify-center">
-          <BeatLine clock={player.clock} live={running || player.previewing} steps={phrase ? 8 : 4} hits={phrase ? hitsByPart : []} />
+            );
+          })}
         </div>
       </section>
 
-      <Routine onSetup={setUp} onDone={() => { stop(); drillStop.current?.(); }} nav={
-        // Straight to a section: the page is long on a phone.
-        <nav aria-label="sections" className="flex gap-1 text-sm">
-          {[["neck", "Neck"], ["chords", "Chords"], ["strum", "Strum"], ["play", "Play"], ["practice", "Drill"]].map(([id, label]) => (
-            <a key={id} href={`#${id}`} className="rounded-full px-3 py-1 font-semibold text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900">{label}</a>
-          ))}
-        </nav>
-      } />
-
-      {note && name && (
-        <div id="neck" className="w-full scroll-mt-16 space-y-3">
-          <Choice label="Number notes from" options={[{ value: "chord", label: "the chord" }, { value: "key", label: "the key" }]}
-            value={count} onPick={(v) => setCount(v === "key" ? "key" : "chord")} />
-          {/* The neck breaks out of the page's column for room: stood up on a
-              phone so the dots stay finger-sized, lying down and scaled to fit
-              on anything wider. */}
-          <div ref={neckRef} className="relative left-1/2 w-[min(calc(100vw-2rem),76rem)] -translate-x-1/2">
-            <div className="sm:hidden">
-              <Fretboard notes={dots} maxFret={MAX_FRET} vertical overlay={overlay} underlay={underlay}
-                onNoteHover={(n) => setHover(n ? { string: n.string, fret: n.fret } : null)} onNoteClick={pin} />
+      {!note || !name ? (
+        <p role="alert" className="text-sm font-bold text-rose-700">“{text}” isn&apos;t a note name. Pick a key from the list.</p>
+      ) : view === "drill" ? (
+        /* Dexterity drills from the key, the scale and the position, as tab against the click. */
+        <Drills
+          keyPc={noteIndex(note)}
+          title={`${name} ${solo?.label ?? (whole && mode ? mode.name : shown.length ? "· your notes" : "· root only")}`}
+          scale={[0, ...shown]}
+          lo={lo}
+          span={span}
+          fillFor={gripFill}
+          degreeOf={(pc) => {
+            const iv = (pc - noteIndex(note) + 12) % 12;
+            return iv === 0 ? "1" : spelled(iv, inKey).label;
+          }}
+          time={time}
+          settings={drill}
+          setSettings={setDrill}
+          stopRef={drillStop}
+        />
+      ) : (
+        <>
+          <div id="neck" className="w-full space-y-2">
+            {/* Stood up on a phone so the dots stay finger-sized, lying down on anything wider. */}
+            <div ref={neckRef}>
+              <div className="sm:hidden">
+                <Fretboard notes={dots} maxFret={MAX_FRET} vertical overlay={overlay} underlay={underlay}
+                  onNoteHover={(n) => setHover(n ? { string: n.string, fret: n.fret } : null)} onNoteClick={pin} />
+              </div>
+              <div className="hidden sm:block">
+                <Fretboard notes={dots} maxFret={MAX_FRET} fit overlay={overlay} underlay={underlay}
+                  onNoteHover={(n) => setHover(n ? { string: n.string, fret: n.fret } : null)} onNoteClick={pin} />
+              </div>
             </div>
-            <div className="hidden sm:block">
-              <Fretboard notes={dots} maxFret={MAX_FRET} fit overlay={overlay} underlay={underlay}
-                onNoteHover={(n) => setHover(n ? { string: n.string, fret: n.fret } : null)} onNoteClick={pin} />
-            </div>
-          </div>
-          <NotePanel tip={tip} pinned={!!pinned} onClose={() => setPinned(null)} />
-        </div>
-      )}
-
-      {note && name && (
-        <div className="w-full space-y-5">
-          {/* The notes in play: a mode sets them; tap one to edit them. */}
-          <div className="space-y-1.5">
-            <p className="text-center text-xs text-neutral-500">Notes you&apos;re playing. Tap one to add it or leave it out.</p>
-            <div className="flex flex-wrap justify-center gap-2">
-              {INTERVALS.map(({ semis }) => {
-                const iv = spelled(semis, inKey);
-                const on = shown.includes(semis);
-                return (
-                  <button key={semis} onClick={() => toggle(semis)} aria-pressed={on}
-                    aria-label={`${iv.label} (${spellInterval(name, iv.semis, iv.steps)})`}
-                    className={`flex w-11 flex-col items-center rounded-xl border py-1.5 leading-tight transition-colors ${
-                      on ? "border-neutral-800 bg-neutral-800 text-neutral-50"
-                        : "border-neutral-200 text-neutral-500 hover:border-neutral-400"
-                    }`}>
-                    <span className="text-base font-bold">{iv.label}</span>
-                    <span className={`text-xs ${on ? "text-neutral-300" : "text-neutral-400"}`}>
-                      {spellInterval(name, iv.semis, iv.steps)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {chords && scale && (
-            <section id="chords" aria-labelledby="prog-h" className="scroll-mt-16 space-y-4 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4">
-              <div className="text-center">
-                <h2 id="prog-h" className="text-lg font-bold text-neutral-900">Progression</h2>
-                <p className="text-xs text-neutral-500">
-                  Tap a chord to hear it and put it in the highlighted bar. Tap a bar to choose where the next chord goes. Play runs the bars on a loop.
-                </p>
-              </div>
-              {/* Which kind of chord the row offers. */}
-              <div className="flex justify-center gap-1" role="group" aria-label="chord type">
-                {KINDS.map((k) => (
-                  <button key={k.kind} onClick={() => setKind(k.kind)} aria-pressed={kind === k.kind}
-                    className={`rounded-full px-3 py-1 text-sm transition-colors ${
-                      kind === k.kind ? "bg-neutral-800 text-neutral-50" : "text-neutral-500 hover:text-neutral-800"
-                    }`}>
-                    {k.label}
-                  </button>
-                ))}
-              </div>
-
-              {/* The chords this scale builds, coloured by the mood each carries. */}
-              <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
-                {chords.map((c, i) => {
-                  if (!c) {
-                    // This kind doesn't fit on this degree in this mode.
-                    return (
-                      <div key={i} aria-hidden
-                        className="flex items-center justify-center rounded-xl border border-dashed border-neutral-200 py-2 text-neutral-300">
-                        –
-                      </div>
-                    );
-                  }
-                  const ref: ChordRef = { degree: c.degree, kind: c.kind };
-                  return (
-                    <button key={i} onClick={() => tapChord(ref)}
-                      aria-label={`${c.numeral} ${c.name}`}
-                      style={{ background: MOOD_FILL[c.mood] }}
-                      className={`flex w-full flex-col items-center rounded-xl py-2 leading-tight text-neutral-950 transition-shadow ${
-                        chord && chord.degree === c.degree && chord.kind === c.kind && !chord.alt
-                          ? "ring-2 ring-neutral-900 ring-offset-2 ring-offset-white" : ""
-                      }`}>
-                      <span className="text-sm font-bold sm:text-lg">{c.numeral}</span>
-                      <span className="text-xs text-neutral-800">{c.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-wrap justify-center gap-x-5 gap-y-1 text-xs text-neutral-500">
-                {(Object.keys(MOOD_FILL) as Mood[]).map((m) => (
-                  <span key={m} className="flex items-center gap-1.5">
-                    <span aria-hidden className="h-2.5 w-2.5 rounded-full" style={{ background: MOOD_FILL[m] }} />
-                    {m}
-                  </span>
-                ))}
-                <span className="flex items-center gap-1.5">
-                  <span aria-hidden className="h-2.5 w-2.5 rounded-full bg-neutral-900" />
-                  tonic
-                </span>
-              </div>
-
-              {/* Why the chord in focus feels the way it does. */}
-              <p className="min-h-5 text-center text-sm text-neutral-600">
-                {chord && (
-                  <>
-                    <span className="font-bold text-neutral-900">{chord.numeral}</span> {chord.why}
-                  </>
-                )}
+            {/* One line of words: the note looked at, else the chord, else the mode. */}
+            {pinned && tip ? <NotePanel tip={tip} onClose={() => setPinned(null)} /> : (
+              <p className="min-h-6 text-center text-sm text-neutral-500">
+                {tip ? <><b className="text-neutral-900">{tip.title}</b> · tap for more</>
+                  : chord ? <><b className="text-neutral-900">{chord.numeral}</b> {chord.why}</>
+                    : mode?.vibe}
               </p>
+            )}
+          </div>
 
-              {/* Progressions to start from in this mode, its vamp first. */}
-              {presets.length > 0 && (
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <span className="text-xs text-neutral-500">Start from:</span>
-                  {presets.map((p, i) => (
-                    <button key={i} onClick={() => loadPreset(p.bars)}
-                      className="rounded-full border border-neutral-200 px-3 py-1 text-sm text-neutral-600 hover:border-neutral-400">
-                      {p.name ?? p.bars.map((b) => b.map((ref) => chordOf(ref).numeral).join("·")).join(" – ")}
-                    </button>
+          <div className="w-full space-y-3">
+            {chords && scale && (panel === "chords" || chordBars.length > 0) && (
+              <Sheet bars={bars} chordOf={(bar, h) => chordOf(bar[h])} tab={sheetTab} target={panel === "chords" ? target : null}
+                playing={playing} now={tabNow} clock={player.clock} onPick={pickBar} onEmpty={emptyBar} />
+            )}
+            {/* Not while you're still choosing the first chord: there is nothing to follow yet. */}
+            {phrase && !overChords && (phrase.fixed || running || panel !== "chords") && (
+              <div className="rounded-xl bg-white px-2 pt-2 pb-1">
+                <p className="px-0.5 text-sm font-bold text-neutral-900">
+                  {phrase.name}{!phrase.fixed && <span className="font-medium text-neutral-500"> · {chord?.name ?? (chords ? chordOf({ degree: 0, kind }).name : name)}</span>}
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-4">
+                  {lines.map((l, i) => (
+                    <BarTab key={i} notes={l} now={lineAt === i ? tabNow : null} clock={player.clock} letters={rowStart(i)} />
                   ))}
                 </div>
-              )}
+              </div>
+            )}
+          </div>
 
-              <ProgressionStrip
-                bars={bars}
-                chordOf={(bar, h) => chordOf(bar[h])}
-                target={target}
-                playing={playing}
-                canAdd={bars.length < MAX_BARS}
-                onPick={pickBar}
-                onEmpty={emptyBar}
-                onAddBar={addBar}
-                onRemoveBar={removeBar}
-                onClear={clearStrip}
-              />
+          <section aria-label="settings" className="w-full space-y-5">
+            <Pills label="settings panel" options={PANELS} value={panel} onPick={(p) => setPanel(p === panel ? null : p)} />
 
-              {/* The bar on show, turned into another chord on the same root: E7 where the key has Em. */}
-              {editRef && name && (
-                <div className="flex flex-wrap items-center justify-center gap-1.5 text-sm">
-                  <span className="text-xs text-neutral-500">Bar {stillBar + 1} as:</span>
-                  {variantsOf(name, scale, editRef.degree).filter((c) => SHAPES_OFFERED.includes(c.alt!)).map((c) => {
-                    const on = chordOf(editRef).name === c.name;
-                    const inKeyChord = c.tones.every((x) => scale.includes(x));
+            {panel === "chords" && (chords && scale ? (
+              <div className="mx-auto max-w-3xl space-y-4">
+                {/* The chords this scale builds, each with a dot for its mood. */}
+                <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
+                  {chords.map((c, i) => {
+                    // This kind doesn't fit on this degree in this mode.
+                    if (!c) return <div key={i} aria-hidden className="flex items-center justify-center text-neutral-300">–</div>;
                     return (
-                      <button key={c.alt} onClick={() => reshape(stillBar, { degree: c.degree, kind: c.kind, alt: c.alt })} aria-pressed={on}
-                        className={`rounded-full border px-3 py-1 ${on ? "border-neutral-800 bg-neutral-800 text-neutral-50"
-                          : `${inKeyChord ? "" : "border-dashed"} border-neutral-300 text-neutral-600 hover:border-neutral-500`}`}>
-                        {c.name}
+                      <button key={i} onClick={() => tapChord({ degree: c.degree, kind: c.kind })} aria-label={`${c.numeral} ${c.name}`}
+                        title={c.mood}
+                        className={`flex flex-col items-center gap-1 rounded-xl bg-white py-2.5 leading-tight transition-shadow hover:ring-1 hover:ring-neutral-300 ${
+                          chord && chord.degree === c.degree && chord.kind === c.kind && !chord.alt ? "ring-2 ring-neutral-900 hover:ring-2 hover:ring-neutral-900" : ""}`}>
+                        <span className="text-sm font-bold text-neutral-900 sm:text-lg">{c.name}</span>
+                        <span className="flex items-center gap-1 text-xs text-neutral-500">
+                          <span aria-hidden className="h-2 w-2 rounded-full" style={{ background: MOOD_FILL[c.mood] }} />{c.numeral}
+                        </span>
                       </button>
                     );
                   })}
-                  <span className="text-xs text-neutral-400">dashed: outside the key</span>
                 </div>
-              )}
+                <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
+                  <Pills label="chord type" options={KINDS.map((k) => ({ value: k.kind, label: k.label }))} value={kind} onPick={setKind} />
+                  {/* Progressions to start from in this mode, its vamp first. */}
+                  {presets.length > 0 && (
+                    <Pick label="start from a progression" display="Presets" value={-1}
+                      options={[{ value: -1, label: "Start from…", disabled: true }, ...presets.map((p, i) => ({
+                        value: i, label: p.name ?? p.bars.map((b) => b.map((ref) => chordOf(ref).numeral).join("·")).join(" – "),
+                      }))]}
+                      onPick={(i) => loadPreset(presets[i].bars)} />
+                  )}
+                  <div className="flex gap-4 text-sm text-neutral-500">
+                    <button onClick={addBar} disabled={bars.length >= MAX_BARS} className="hover:text-neutral-900 disabled:opacity-30">+ bar</button>
+                    <button onClick={removeBar} disabled={bars.length <= 1} className="hover:text-neutral-900 disabled:opacity-30">− bar</button>
+                    <button onClick={clearStrip} className="hover:text-neutral-900">Clear</button>
+                  </div>
+                </div>
+                {/* The bar picked, turned into another chord on the same root: E7 where the key has Em. */}
+                {editRef && viewBar !== null ? (
+                  <div className="flex flex-wrap items-center justify-center gap-1 text-sm">
+                    <span className="mr-1 text-neutral-500">Bar {stillBar + 1} as</span>
+                    {variantsOf(name, scale, editRef.degree).filter((c) => SHAPES_OFFERED.includes(c.alt!)).map((c) => {
+                      const on = chordOf(editRef).name === c.name;
+                      const outside = !c.tones.every((x) => scale.includes(x));
+                      return (
+                        <button key={c.alt} onClick={() => reshape(stillBar, { degree: c.degree, kind: c.kind, alt: c.alt })} aria-pressed={on}
+                          title={outside ? "outside the key" : undefined}
+                          className={`rounded-full px-3 py-1 ${on ? "bg-neutral-200 text-neutral-900" : "text-neutral-600 hover:text-neutral-900"} ${
+                            outside ? "italic" : ""}`}>
+                          {c.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : chordBars.length === 0 && <Tip>Tap chords to fill the bars, or start from a preset.</Tip>}
+              </div>
+            ) : <Tip>These notes don&apos;t build chords. Pick a mode to get them back.</Tip>)}
 
+            {panel === "shapes" && (
               <ChordShapes chords={gripRow} current={chord?.name ?? null} fillFor={gripFill}
                 onPick={(n, pick) => {
                   setGrips({ ...grips, [n]: pick });
                   const g = gripRow.find((x) => x.chord.name === n)?.shapes[pick]?.grip;
                   if (g && !running) strum(g.flatMap((f, s) => (f < 0 ? [] : [midiAt(s, f)])), audioCtx().currentTime);
                 }} />
+            )}
 
+            {panel === "strum" && (
               <Strumming pattern={pattern} setPattern={setPattern} chordsOn={chordsOn} setChordsOn={setChordsOn}
                 clock={player.clock} live={running} />
-              {clickRow}
-            </section>
-          )}
+            )}
 
-          {/* What the app plays over the progression, drawn on the neck above. */}
-          {practiceCtx && <Practice ctx={practiceCtx} sel={sel} setSel={setSel} />}
-        </div>
-      )}
+            {/* What the app plays over the progression, on the neck and as tab. */}
+            {panel === "lead" && practiceCtx && <PlayOptions ctx={practiceCtx} sel={sel} setSel={setSel} />}
 
-      {/* Dexterity drills from the key, the mode and the position, as tab against the click. */}
-      {note && name && (
-        <div id="practice" className="w-full scroll-mt-16">
-          <Drills
-            keyPc={noteIndex(note)}
-            title={`${name} ${solo?.label ?? (whole && mode ? mode.name : shown.length ? "· your notes" : "· root only")}`}
-            scale={[0, ...shown]}
-            lo={lo}
-            span={span}
-            fillFor={gripFill}
-            degreeOf={(pc) => {
-              const iv = (pc - noteIndex(note) + 12) % 12;
-              return iv === 0 ? "1" : spelled(iv, inKey).label;
-            }}
-            bpm={bpm}
-            setBpm={setBpm}
-            swing={swing}
-            clickMode={clickMode}
-            clickRow={clickRow}
-            settings={drill}
-            setSettings={setDrill}
-            stopRef={drillStop}
-            onStart={() => { if (running) stop(); }}
+            {panel === "notes" && (
+              <div className="space-y-4">
+                {/* The notes in play: a mode sets them; tap one to edit them. */}
+                <div className="flex flex-wrap justify-center gap-1.5">
+                  {INTERVALS.map(({ semis }) => {
+                    const iv = spelled(semis, inKey);
+                    const on = shown.includes(semis);
+                    return (
+                      <button key={semis} onClick={() => toggle(semis)} aria-pressed={on}
+                        aria-label={`${iv.label} (${spellInterval(name, iv.semis, iv.steps)})`}
+                        className={`flex w-11 flex-col items-center rounded-xl py-1.5 leading-tight transition-colors ${
+                          on ? "bg-white text-neutral-900 ring-1 ring-neutral-300" : "text-neutral-400 hover:text-neutral-700"}`}>
+                        <span className="text-base font-bold">{iv.label}</span>
+                        <span className="text-xs">{spellInterval(name, iv.semis, iv.steps)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
+                  <Pills label="number notes from" options={[{ value: "chord", label: "count from the chord" }, { value: "key", label: "from the key" }]}
+                    value={count} onPick={(v) => setCount(v as "chord" | "key")} />
+                  <Check checked={showNext} onChange={setShowNext}>outline the next chord</Check>
+                </div>
+                <div className="flex flex-wrap justify-center gap-x-5 gap-y-1 text-sm text-neutral-500">
+                  {[...(Object.keys(MOOD_FILL) as Mood[]).map((m) => [m, MOOD_FILL[m]]), ["tonic", INK]].map(([label, fill]) => (
+                    <span key={label} className="flex items-center gap-1.5">
+                      <span aria-hidden className="h-2.5 w-2.5 rounded-full" style={{ background: fill }} />{label}
+                    </span>
+                  ))}
+                </div>
+                {mode && (
+                  <Tip>
+                    <b className="text-neutral-900">{name} {mode.name}</b> is the {parentLabel(mode)} plus the <b>{mode.added.join(" and ")}</b>
+                    {mode.dropped ? <>, with its {mode.dropped} flattened to <b>{mode.character}</b>. </> : <>; the <b>{mode.character}</b> gives it its sound. </>}
+                    {mode.tidbit}
+                  </Tip>
+                )}
+              </div>
+            )}
+          </section>
+
+          <Transport
+            time={time}
+            playing={running}
+            onPlay={start}
+            onStop={stop}
+            beat={beat && !beat.silent ? beat.sub : null}
+            countIn={!beat || beat.countIn ? COUNT_OFF - (beat?.sub ?? 0) : null}
+            now={beat?.silent ? { big: "Keep going", sub: "you hold the time" } : chord
+              ? { big: chord.name, sub: beat?.yours ? "your turn" : chord.numeral, color: MOOD_FILL[chord.mood] }
+              : { big: name, sub: beat?.yours ? "your turn" : mode?.name ?? phrase?.name ?? "" }}
+            next={comingUp && !beat?.silent ? { big: comingUp.name, in: beatsLeft } : null}
+            where={chordBars.length > 1 ? `bar ${showIdx + 1} of ${chordBars.length}` : null}
+            tab={lines.length > 0 && (
+              // The bar playing and the one after it.
+              <div className="grid grid-cols-2">
+                {(lines.length > 1 ? [0, 1] : [0]).map((k) => (
+                  <BarTab key={k} notes={lines[(lineAt + k) % lines.length]} now={k === 0 ? tabNow : null} clock={player.clock}
+                    letters={k === 0 ? "" : null} />
+                ))}
+              </div>
+            )}
           />
-        </div>
-      )}
-
-      {/* While the click runs, the band at the foot of the screen carries the
-          pulse, the chord in your hands, the one coming, and the tempo. */}
-      {running && (
-        <NowBar
-          beats={4}
-          beat={beat && !beat.silent ? beat.sub : null}
-          countIn={!beat || beat.countIn ? COUNT_OFF - (beat?.sub ?? 0) : null}
-          now={beat?.silent ? { big: "keep going", sub: "you hold the time" } : chord
-            ? { big: chord.numeral, sub: beat?.yours ? `${chord.name} · your turn` : chord.name, color: MOOD_FILL[chord.mood] }
-            : { big: name ?? "", sub: mode?.name ?? phrase?.name ?? "" }}
-          next={comingUp && !beat?.silent
-            ? { big: comingUp.numeral, sub: comingUp.name, color: MOOD_FILL[comingUp.mood], in: beatsLeft }
-            : null}
-          where={chordBars.length > 1 ? `bar ${showIdx + 1} of ${chordBars.length}` : null}
-          bpm={bpm}
-          setBpm={setBpm}
-          onStop={stop}
-        />
+        </>
       )}
     </>
   );
@@ -933,24 +844,6 @@ function nextEmpty(bars: Bar[], from: number): number | null {
     if (!bars[i].length) return i;
   }
   return null;
-}
-
-/** A row of choices, one picked. */
-function Choice({ label, options, value, onPick }: {
-  label: string; options: { value: string; label: string }[]; value: string; onPick: (v: string) => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-center gap-1 text-sm" role="group" aria-label={label}>
-      <span className="mr-1 text-xs font-bold tracking-wide text-neutral-500 uppercase">{label}</span>
-      {options.map((o) => (
-        <button key={o.value} onClick={() => onPick(o.value)} aria-pressed={value === o.value}
-          className={`rounded-full px-3 py-1 transition-colors ${
-            value === o.value ? "bg-neutral-800 text-neutral-50" : "text-neutral-500 hover:text-neutral-800"}`}>
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
 }
 
 /**
@@ -985,7 +878,7 @@ function neckDots({ key, keyName, shown, extra, homeTones, chord, lookedPc, quie
     const base = { string: n.string, fret: n.fret, label, halo: n.pc === lookedPc };
     if (extra.includes(iv)) return { ...base, fill: MOOD_TINT[mood], fade: chord?.tones.includes(iv) && here ? 0.6 : 0.3 };
     const tone = !!chord && chord.tones.includes(iv);
-    const fade = quiet ? (here ? (tone ? 0.75 : 0.5) : 0.32) : here ? 1 : 0.6;
+    const fade = quiet ? (here ? (tone ? 0.75 : 0.4) : 0.2) : here ? 1 : 0.4;
     if (iv === 0) return { ...base, fill: INK, fade, ring: tone ? MOOD_FILL.home : undefined };
     if (!chord) return { ...base, fill: MOOD_FILL[mood], fade };
     if (!tone) return { ...base, fill: MOOD_TINT[mood], fade };
@@ -993,51 +886,28 @@ function neckDots({ key, keyName, shown, extra, homeTones, chord, lookedPc, quie
   });
 }
 
-function MetronomeIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width={20} height={20} fill="none" stroke="currentColor"
-      strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M9.5 3h5l4.5 18H5z" />
-      <path d="M12 17 17 7" />
-      <circle cx={15.2} cy={10.6} r={1.3} fill="currentColor" />
-      <path d="M7 17h10" />
-    </svg>
-  );
-}
-
 /**
- * The story of the note looked at: what it is in the key, how it feels, its
- * job in the chord, and where else it lives on the neck. It sits in the page
- * under the neck, so it never covers anything; a clicked note stays until
- * closed.
+ * The story of the note tapped: what it is in the key, how it feels, its job
+ * in the chord, and where else it lives on the neck. Under the neck, so it
+ * covers nothing; it stays until closed.
  */
-function NotePanel({ tip, pinned, onClose }: {
-  tip: ReturnType<typeof fretTip> | null;
-  pinned: boolean;
+function NotePanel({ tip, onClose }: {
+  tip: NonNullable<ReturnType<typeof fretTip>>;
   onClose: () => void;
 }) {
   return (
-    <div aria-live="polite" className="mx-auto min-h-24 max-w-2xl rounded-2xl border border-neutral-200 bg-white px-4 py-3 text-sm">
-      {tip ? (
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <p className="flex items-center gap-2 font-bold text-neutral-900">
-              <span aria-hidden className="h-2.5 w-2.5 rounded-full"
-                style={{ background: tip.mood === "outside" ? "#a8a29e" : MOOD_FILL[tip.mood] }} />
-              {tip.title}
-            </p>
-            <ul className="mt-1 space-y-0.5 text-neutral-600">
-              {tip.lines.map((l, i) => <li key={i}>{l}</li>)}
-            </ul>
-          </div>
-          {pinned && (
-            <button onClick={onClose} aria-label="close note"
-              className="h-8 w-8 shrink-0 rounded-full border border-neutral-200 text-neutral-500 hover:text-neutral-900">✕</button>
-          )}
-        </div>
-      ) : (
-        <p className="text-neutral-400">Hover or tap a note on the neck: its role in the key and the chord, and every place it lives.</p>
-      )}
+    <div aria-live="polite" className="mx-auto flex max-w-2xl items-start gap-3 rounded-xl bg-white px-4 py-3 text-sm">
+      <div className="min-w-0 flex-1">
+        <p className="flex items-center gap-2 font-bold text-neutral-900">
+          <span aria-hidden className="h-2.5 w-2.5 rounded-full"
+            style={{ background: tip.mood === "outside" ? "#a8a29e" : MOOD_FILL[tip.mood] }} />
+          {tip.title}
+        </p>
+        <ul className="mt-1 space-y-0.5 text-neutral-600">
+          {tip.lines.map((l, i) => <li key={i}>{l}</li>)}
+        </ul>
+      </div>
+      <button onClick={onClose} aria-label="close note" className="h-8 w-8 shrink-0 rounded-full text-neutral-400 hover:text-neutral-900">✕</button>
     </div>
   );
 }

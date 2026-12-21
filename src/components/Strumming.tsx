@@ -1,8 +1,9 @@
 "use client";
 
 import { RefObject, useEffect, useState } from "react";
-import { BarClock } from "./BeatLine";
+import { BarClock } from "@/lib/clock";
 import { audioCtx, swung } from "@/lib/audio";
+import { Check, Pills, Tip } from "./ui";
 import { PATTERNS, patternOf } from "@/lib/groove";
 
 interface Props {
@@ -42,17 +43,8 @@ export default function Strumming({ pattern, setPattern, chordsOn, setChordsOn, 
 
   const counts = n === 16 ? ["", "e", "&", "a"] : ["", "&"];
   return (
-    <div id="strum" className="scroll-mt-16 space-y-2 border-t border-neutral-100 pt-4">
-      <h3 className="text-center text-base font-bold text-neutral-900">Strumming</h3>
-      <div className="flex flex-wrap justify-center gap-1 text-sm">
-        {PATTERNS.map((x) => (
-          <button key={x.id} onClick={() => setPattern(x.id)} aria-pressed={x.id === p.id}
-            className={`rounded-full px-3 py-1 transition-colors ${
-              x.id === p.id ? "bg-neutral-800 text-neutral-50" : "text-neutral-500 hover:text-neutral-800"}`}>
-            {x.name}
-          </button>
-        ))}
-      </div>
+    <div className="space-y-3">
+      <Pills label="strumming pattern" options={PATTERNS.map((x) => ({ value: x.id, label: x.name }))} value={p.id} onPick={setPattern} />
       <ol className="mx-auto grid w-full max-w-xl" style={{ gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` }}
         aria-label={`strumming pattern: ${p.name}`}>
         {[...p.hits].map((h, i) => {
@@ -71,12 +63,8 @@ export default function Strumming({ pattern, setPattern, chordsOn, setChordsOn, 
           );
         })}
       </ol>
-      <p className="mx-auto max-w-xl text-center text-sm text-neutral-600">{p.tip}</p>
-      <p className="text-center text-xs text-neutral-500">Big arrow: accent. × : muted scratch. Dot: the hand passes without touching.</p>
-      <label className="flex items-center justify-center gap-2 text-sm text-neutral-700">
-        <input type="checkbox" checked={!chordsOn} onChange={(e) => setChordsOn(!e.target.checked)} className="h-4 w-4 accent-neutral-800" />
-        <span><b>I&apos;ll strum:</b> mute the app&apos;s chords and keep the click</span>
-      </label>
+      <Tip>{p.tip}{p.hits.includes("x") && " × is a muted scratch."}</Tip>
+      <Check checked={!chordsOn} onChange={(on) => setChordsOn(!on)}>I&apos;ll strum: mute the app&apos;s chords</Check>
     </div>
   );
 }

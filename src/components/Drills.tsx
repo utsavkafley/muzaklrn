@@ -2,14 +2,15 @@
 
 import { RefObject, useEffect, useMemo, useRef, useState } from "react";
 import Fretboard, { FbNote } from "./Fretboard";
-import { HandFrame, HandTint } from "./HandWindow";
-import NowBar from "./NowBar";
+import { HandTint } from "./HandWindow";
+import Transport, { Time } from "./Transport";
+import { Check, Pick } from "./ui";
 import { reveal } from "@/lib/reveal";
 import { Metronome, SWING, Voice, audioCtx, click, fretNote, sticks } from "@/lib/audio";
 import {
   Direction, Drill, DrillSettings, Layout, Picking, Sequence, accents, buildDrill, countAt, layoutsFor,
 } from "@/lib/drills";
-import { ClickMode, clickOn, silentBar } from "@/lib/groove";
+import { clickOn, silentBar } from "@/lib/groove";
 import { loadLog, logClean } from "@/lib/log";
 import { midiAt, pitchAt } from "@/lib/theory";
 
@@ -27,23 +28,16 @@ interface Props {
   fillFor: (string: number, fret: number) => string;
   /** A note's name in the key: its degree. */
   degreeOf: (pc: number) => string;
-  /** The one tempo, shared with the page's metronome. */
-  bpm: number;
-  setBpm: (bpm: number) => void;
-  swing: boolean;
-  clickMode: ClickMode;
-  /** The click's own controls, shared with the page. */
-  clickRow: React.ReactNode;
+  /** The one tempo, click and feel, shared with the progression. */
+  time: Time;
   settings: DrillSettings;
   setSettings: (s: DrillSettings) => void;
-  /** Set to this drill's stop, for the page to call when the progression starts: two clicks at once are noise. */
+  /** Set to this drill's stop, for the page to call when the time is up. */
   stopRef: RefObject<(() => void) | null>;
-  /** This one is starting: the page should stop its own. */
-  onStart: () => void;
 }
 
 const LAYOUTS: { value: Layout; label: string; tip: string }[] = [
-  { value: "window", label: "in the window", tip: "Every scale note in the frame, one position: the shape you already see on the neck." },
+  { value: "window", label: "in the position", tip: "Every scale note in the frame, one position: the shape you already see on the neck." },
   { value: 2, label: "2 per string", tip: "Two per string: the pentatonic box itself, and a string crossing every other note." },
   { value: 3, label: "3 per string", tip: "Three per string: the same picking motion on every string — built for speed. It runs past the frame." },
   { value: 4, label: "4 per string", tip: "Four per string: long stretches and shifts, a workout for the fretting hand." },
@@ -64,40 +58,14 @@ const PICKINGS: { value: Picking; label: string; tip: string }[] = [
 ];
 const RATES = [{ value: 1, label: "♩ quarters" }, { value: 2, label: "♫ eighths" }, { value: 3, label: "triplets" }, { value: 4, label: "sixteenths" }];
 
-function Pills<T extends string | number>({ options, value, onPick }: {
-  options: { value: T; label: string }[];
-  value: T;
-  onPick: (v: T) => void;
-}) {
-  return (
-    <div className="flex flex-wrap gap-1 text-sm">
-      {options.map((o) => (
-        <button key={String(o.value)} onClick={() => onPick(o.value)} aria-pressed={value === o.value}
-          className={`rounded-full px-3 py-1 transition-colors ${
-            value === o.value ? "bg-neutral-800 text-neutral-50" : "text-neutral-500 hover:text-neutral-800"}`}>
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
-      <span className="w-20 shrink-0 text-xs font-bold tracking-wide text-neutral-400 uppercase">{label}</span>
-      {children}
-    </div>
-  );
-}
-
 /**
- * The practice area: the key's notes in the hand window as a dexterity
+ * The drill view: the key's notes in the hand window as a dexterity
  * drill — laid out across the strings, sequenced, picked a set way, in a
  * set meter — written as tab and played against its own click. Change any
  * setting and the tab is rewritten at once, even mid-loop.
  */
-export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeOf, bpm, setBpm, swing, clickMode, clickRow, settings: asked, setSettings, stopRef, onStart }: Props) {
+export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeOf, time, settings: asked, setSettings, stopRef }: Props) {
+  const { bpm, setBpm, swing, click: clickMode } = time;
   const pcs = useMemo(() => scale.map((s) => (keyPc + s) % 12), [scale, keyPc]);
   // A layout that would skip notes or run off the neck here isn't offered; the choice is kept for where it fits.
   const layouts = useMemo(() => layoutsFor(pcs, lo, span), [pcs, lo, span]);
@@ -147,7 +115,6 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
 
   const start = (s = settings) => {
     if (!drill.notes.length) return;
-    onStart();
     if (!met.current) met.current = new Metronome();
     const m = met.current;
     m.stop();
@@ -209,6 +176,9 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
   }, [bpm, swing]);
   useEffect(() => {
     stopRef.current = stop;
+    return () => {
+      stopRef.current = null;
+    };
   });
   useEffect(() => () => {
     met.current?.stop();
@@ -230,7 +200,6 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
       ring: active && active.string === n.string && active.fret === n.fret ? AMBER : undefined,
     });
   }
-  const frets = played.map((n) => n.fret);
   // Your fastest clean tempo, for this scale, layout, sequence, picking and note rate, in any key.
   const drillId = [scale.join("."), settings.layout, settings.sequence, settings.direction, settings.picking, settings.subs].join("|");
   const [best, setBest] = useState(() => loadLog().clean);
@@ -244,85 +213,53 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
   ];
 
   return (
-    <section aria-labelledby="drill-h" className="w-full scroll-mt-16 space-y-4 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-5">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 id="drill-h" className="text-lg font-bold text-neutral-900">Drill it as tab</h2>
-          <p className="text-sm text-neutral-500">
-            {title} · {drill.notes.length
-              ? <>frets {Math.min(...frets)}–{Math.max(...frets)} · {drill.cycle} notes, {drill.bars} bar{drill.bars > 1 ? "s" : ""} of 4/4 at {bpm} bpm{best[drillId] ? <> · <b className="text-neutral-900">best clean {best[drillId]}</b></> : null}</>
-              : "no notes here — pick a mode, or another position"}
-          </p>
-        </div>
-        <div className="flex items-end gap-2">
-          <button onClick={playing ? stop : () => start()} disabled={!drill.notes.length} aria-pressed={playing}
-            className={`h-11 rounded-full px-5 text-sm font-bold transition-colors disabled:opacity-30 ${
-              playing ? "bg-amber-400 text-neutral-950" : "bg-neutral-800 text-neutral-50 hover:bg-neutral-700"}`}>
-            {playing ? (at?.countIn ? "count in…" : "stop") : "play"}
-          </button>
-        </div>
-      </header>
-
-      <div className="space-y-2">
-        <Row label="notes"><Pills options={LAYOUTS.filter((l) => layouts.includes(l.value))} value={settings.layout} onPick={(layout) => set({ layout })} /></Row>
-        <Row label="sequence"><Pills options={SEQUENCES} value={settings.sequence} onPick={(sequence) => set({ sequence })} /></Row>
-        <Row label="direction"><Pills options={DIRECTIONS} value={settings.direction} onPick={(direction) => set({ direction })} /></Row>
-        <Row label="picking"><Pills options={PICKINGS} value={settings.picking} onPick={(picking) => set({ picking })} /></Row>
-        <Row label="rhythm"><Pills options={RATES} value={settings.subs} onPick={(subs) => set({ subs })} /></Row>
-        <Row label="sound">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-neutral-500">
-            <label className="flex items-center gap-1.5">
-              <input type="checkbox" checked={sound} onChange={(e) => setSound(e.target.checked)} className="accent-neutral-800" />
-              hear the notes
-            </label>
-            {playing && loops > 0 && <span className="tabular-nums text-neutral-400">× {loops}</span>}
-          </div>
-        </Row>
-      </div>
-
-      {clickRow}
-
-      <p className="text-xs leading-relaxed text-neutral-500">
-        {tips.filter(Boolean).join(" ")} While it plays, press <b>clean</b> when a whole time round was even: it notes the tempo and adds 5.
-      </p>
-
-      {drill.notes.length > 0 && (
-        <div ref={sheet} className="space-y-4">
-          {/* On a phone the tab gets the whole width, a bar to a line; the neck is up the page. */}
-          <div className="hidden space-y-4 sm:block">
-            <Fretboard notes={dots} maxFret={maxFret} fit
-              underlay={(geo) => <HandTint geo={geo} lo={lo} span={span} />}
-              overlay={(geo) => <HandFrame geo={geo} lo={lo} span={span} />} />
+    <section aria-label="drill" className="w-full space-y-4">
+      {drill.notes.length > 0 ? (
+        <div ref={sheet} className="scroll-mt-28 space-y-3">
+          {/* On a phone the tab gets the whole width, a bar to a line. */}
+          <div className="hidden space-y-3 sm:block">
+            <Fretboard notes={dots} maxFret={maxFret} fit underlay={(geo) => <HandTint geo={geo} lo={lo} span={span} />} />
             <Tab drill={drill} settings={settings} active={showing ? at.slot : null} marks={playing ? marks : null} width={1000} />
           </div>
           <div className="sm:hidden">
             <Tab drill={drill} settings={settings} active={showing ? at.slot : null} marks={playing ? marks : null} width={380} />
           </div>
         </div>
-      )}
+      ) : <p className="py-10 text-center text-sm text-neutral-500">No notes here. Pick a mode, or another position.</p>}
 
-      {/* The same band the progression uses: the pulse, the count you're on,
-          and the tempo — reachable from wherever you've scrolled to. */}
-      {playing && at && (
-        <NowBar
-          beats={settings.meter.beats}
-          beat={at.silent ? null : Math.floor((at.slot % drill.perBar) / settings.subs)}
-          countIn={at.countIn ? settings.meter.beats - Math.floor(at.slot / settings.subs) : null}
-          extra={
-            <button onClick={clean} title="that was even: note the tempo and go up 5"
-              className="h-9 rounded-full border border-neutral-300 px-3 text-sm text-neutral-700 hover:border-neutral-500">clean ✓</button>
-          }
-          now={at.silent ? { big: "keep going", sub: "you hold the time" } : {
-            big: countAt(settings.meter, settings.subs, at.slot % drill.perBar),
-            sub: `${title} · ${LAYOUTS.find((l) => l.value === settings.layout)?.label}`,
-          }}
-          next={null}
-          where={`bar ${Math.floor(at.slot / drill.perBar) + 1} of ${drill.bars}${loops ? ` · × ${loops}` : ""}`}
-          bpm={bpm}
-          setBpm={setBpm}
-          onStop={stop}
-        />
-      )}
+      <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-3" role="group" aria-label="drill settings">
+        <Pick label="notes" options={LAYOUTS.filter((l) => layouts.includes(l.value))} value={settings.layout} onPick={(layout) => set({ layout })} />
+        <Pick label="sequence" options={SEQUENCES} value={settings.sequence} onPick={(sequence) => set({ sequence })} />
+        <Pick label="direction" options={DIRECTIONS} value={settings.direction} onPick={(direction) => set({ direction })} />
+        <Pick label="picking" options={PICKINGS} value={settings.picking} onPick={(picking) => set({ picking })} />
+        <Pick label="rhythm" options={RATES} value={settings.subs} onPick={(subs) => set({ subs })} />
+        <Check checked={sound} onChange={setSound}>hear the notes</Check>
+        {best[drillId] ? <span className="text-sm text-neutral-500">best clean <b className="text-neutral-900 tabular-nums">{best[drillId]}</b></span> : null}
+      </div>
+      <details className="mx-auto max-w-2xl text-sm text-neutral-500">
+        <summary className="cursor-pointer text-center hover:text-neutral-900">How to practise this</summary>
+        <p className="mt-2 leading-relaxed">
+          {tips.filter(Boolean).join(" ")} While it plays, press <b>Clean</b> when a whole time round was even: it notes the tempo and adds 5.
+        </p>
+      </details>
+
+      <Transport
+        time={time}
+        playing={playing}
+        onPlay={() => start()}
+        onStop={stop}
+        disabled={!drill.notes.length}
+        beats={settings.meter.beats}
+        beat={!at || at.silent ? null : Math.floor((at.slot % drill.perBar) / settings.subs)}
+        countIn={!at || at.countIn ? settings.meter.beats - Math.floor((at?.slot ?? 0) / settings.subs) : null}
+        now={at?.silent ? { big: "Keep going", sub: "you hold the time" }
+          : { big: at ? countAt(settings.meter, settings.subs, at.slot % drill.perBar) : "", sub: title }}
+        where={at ? `bar ${Math.floor(at.slot / drill.perBar) + 1} of ${drill.bars}${loops ? ` · × ${loops}` : ""}` : null}
+        extra={playing && (
+          <button onClick={clean} title="that was even: note the tempo and go up 5"
+            className="h-10 rounded-full px-2 text-sm whitespace-nowrap sm:px-3 text-neutral-700 hover:bg-neutral-100">Clean ✓</button>
+        )}
+      />
     </section>
   );
 }
@@ -349,7 +286,7 @@ function Tab({ drill, settings, active, marks, width: W }: {
     return { row, x: LEFT + (bar % perRow) * barW + 10 + ((i % perBar) + 0.5) * slotW, y0: row * RH };
   };
   return (
-    <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
+    <div className="overflow-hidden rounded-2xl bg-white">
       <svg viewBox={`0 0 ${W} ${rows * RH}`} width="100%" className="block">
         {Array.from({ length: rows }, (_, r) => {
           const y0 = r * RH;

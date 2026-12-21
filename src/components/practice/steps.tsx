@@ -5,6 +5,7 @@ import { RiffNote } from "@/lib/riffs";
 import { CHALLENGES, licksFor, placeLick } from "@/lib/licks";
 import { STRING_SETS, homeFret } from "@/lib/shapes";
 import { SLIDE_STRINGS, connectLine, neighbours } from "@/lib/solo";
+import { Check, Pills, Tip } from "@/components/ui";
 import { Phrase, PracticeCtx } from "./types";
 
 /** A chord as a segment: its pitch classes in this key, root first, each named as the chord names it. */
@@ -17,25 +18,6 @@ const barsOf_ = (ctx: PracticeCtx, alone: DiatonicChord | null): Segment[][] =>
   ctx.progression.length
     ? ctx.progression.map((cs) => cs.map((c) => seg(ctx, c)))
     : [[seg(ctx, alone ?? ctx.focus ?? ctx.chordOf({ degree: 0, kind: ctx.kind }))]];
-
-function Toggle<T extends string | number>({ options, value, onPick }: {
-  options: { value: T; label: string }[];
-  value: T;
-  onPick: (v: T) => void;
-}) {
-  return (
-    <div className="flex flex-wrap justify-center gap-1 text-sm">
-      {options.map((o) => (
-        <button key={String(o.value)} onClick={() => onPick(o.value)} aria-pressed={value === o.value}
-          className={`rounded-full px-3 py-1 transition-colors ${
-            value === o.value ? "bg-neutral-800 text-neutral-50" : "text-neutral-500 hover:text-neutral-800"
-          }`}>
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 /**
  * A step over the progression from a line maker: one line per bar, or —
@@ -81,9 +63,9 @@ interface ShapeSel { low: number; bottom: number }
 function ShapePicker({ sel, onPick }: { sel: ShapeSel; onPick: (s: ShapeSel) => void }) {
   return (
     <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
-      <Toggle options={SETS} value={sel.low} onPick={(low) => onPick({ ...sel, low })} />
+      <Pills label="strings" options={SETS} value={sel.low} onPick={(low) => onPick({ ...sel, low })} />
       <span aria-hidden className="h-4 w-px bg-neutral-200" />
-      <Toggle options={BOTTOMS} value={sel.bottom} onPick={(bottom) => onPick({ ...sel, bottom })} />
+      <Pills label="lowest note" options={BOTTOMS} value={sel.bottom} onPick={(bottom) => onPick({ ...sel, bottom })} />
     </div>
   );
 }
@@ -185,10 +167,6 @@ export function phraseOf(ctx: PracticeCtx, sel: PlaySel): Phrase | null {
   return null;
 }
 
-const Tip = ({ children }: { children: React.ReactNode }) => (
-  <p className="mx-auto max-w-2xl text-center text-sm text-neutral-600">{children}</p>
-);
-
 /** The panel: what the app plays over the progression, and what you do about it. */
 export function PlayOptions({ ctx, sel, setSel }: { ctx: PracticeCtx; sel: PlaySel; setSel: (s: PlaySel) => void }) {
   const pick = (p: Partial<PlaySel>) => {
@@ -203,21 +181,18 @@ export function PlayOptions({ ctx, sel, setSel }: { ctx: PracticeCtx; sel: PlayS
   const lick = lickOf(ctx, sel.lick);
   return (
     <div className="space-y-3">
-      <Toggle options={AS} value={sel.as} onPick={(as) => pick({ as })} />
+      <Pills label="what the app plays" options={AS} value={sel.as} onPick={(as) => pick({ as })} />
 
       {sel.as === "backing" && (
-        <>
-          <Tip>Just the chords and the click. The neck still shows each chord&apos;s notes in full colour as it comes round.</Tip>
-          <div className="mx-auto flex max-w-xl flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-xl bg-amber-50 px-4 py-2">
-            <p className="text-center text-sm font-bold text-neutral-900">{CHALLENGES[sel.challenge % CHALLENGES.length]}</p>
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+            <p className="text-center text-base font-bold text-neutral-900">{CHALLENGES[sel.challenge % CHALLENGES.length]}</p>
             <button onClick={() => setSel({ ...sel, challenge: (sel.challenge + 1) % CHALLENGES.length })}
-              className="rounded-full border border-neutral-300 bg-white px-3 py-1 text-sm text-neutral-600 hover:border-neutral-500">another limit</button>
+              className="text-sm text-neutral-500 underline underline-offset-4 hover:text-neutral-900">another limit</button>
           </div>
-        </>
       )}
       {sel.as === "line" && (
         <>
-          <Toggle options={FEELS.map((f) => ({ value: f.feel, label: f.name }))} value={sel.feel} onPick={(feel) => pick({ feel })} />
+          <Pills label="rhythm" options={FEELS.map((f) => ({ value: f.feel, label: f.name }))} value={sel.feel} onPick={(feel) => pick({ feel })} />
           <Tip>{FEELS.find((f) => f.feel === sel.feel)?.tip}</Tip>
         </>
       )}
@@ -225,17 +200,17 @@ export function PlayOptions({ ctx, sel, setSel }: { ctx: PracticeCtx; sel: PlayS
         <>
           <ShapePicker sel={sel} onPick={(s) => pick(s)} />
           <ShapeName seg={bars[idx]?.[0]} placed={placed} ctx={ctx} />
-          <Tip>Strings: which three strings the shape sits on. Lowest note: “nearest” keeps the hand still; picking 1, 3 or 5 fixes one inversion to learn.</Tip>
+          <Tip>“Nearest” keeps the hand still; a fixed lowest note is one inversion to learn.</Tip>
         </>
       )}
       {sel.as === "connect" && (pair ? (
         <>
           <div className="flex flex-wrap items-center justify-center gap-x-2">
             <span className="text-xs text-neutral-500">slide on the</span>
-            <Toggle options={SLIDE_STRINGS} value={sel.slide} onPick={(slide) => pick({ slide })} />
+            <Pills label="string to slide on" options={SLIDE_STRINGS} value={sel.slide} onPick={(slide) => pick({ slide })} />
           </div>
           <Tip>
-            <b className="text-neutral-900">{pair[0].name} into {pair[1].name}.</b> Diamonds are the notes both boxes share: one on every string, and each is a door between them. Climb, slide across, turn round and slide home. Then pick the next position and do it again.
+            <b className="text-neutral-900">{pair[0].name} into {pair[1].name}.</b> Diamonds are the notes both share. Climb, slide across, turn round, slide home.
           </Tip>
         </>
       ) : (
@@ -248,16 +223,13 @@ export function PlayOptions({ ctx, sel, setSel }: { ctx: PracticeCtx; sel: PlayS
       ))}
       {sel.as === "licks" && (
         <>
-          <Toggle options={licksFor(ctx.pent).map((l) => ({ value: l.id, label: l.name }))} value={lick.id} onPick={(id) => pick({ lick: id })} />
+          <Pills label="lick" options={licksFor(ctx.pent).map((l) => ({ value: l.id, label: l.name }))} value={lick.id} onPick={(id) => pick({ lick: id })} />
           <Tip>{lick.tip}</Tip>
         </>
       )}
 
       {sel.as !== "backing" && (sel.as !== "connect" || pair) && (
-        <label className="flex items-center justify-center gap-2 text-sm text-neutral-700">
-          <input type="checkbox" checked={sel.trade} onChange={(e) => setSel({ ...sel, trade: e.target.checked })} className="h-4 w-4 accent-neutral-800" />
-          <span><b>Trade:</b> the app plays, then leaves the same number of bars for you</span>
-        </label>
+        <Check checked={sel.trade} onChange={(trade) => setSel({ ...sel, trade })}>Trade: the app plays, then leaves you the same number of bars</Check>
       )}
     </div>
   );

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import type { BarClock } from "@/components/BeatLine";
+import type { BarClock } from "./clock";
 import type { Phrase } from "@/components/practice/types";
 import { Glide, Voice, synthNote } from "./audio";
 import { MELLOTRON } from "./instruments";

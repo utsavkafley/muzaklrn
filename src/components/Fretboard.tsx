@@ -116,7 +116,7 @@ export default function Fretboard({
     // string 5 (high E) drawn on top
     across = (s) => top + (5 - s) * stringGap;
     W = nut + (maxFret + 1) * fretL + 12;
-    H = top + 5 * stringGap + 34;
+    H = top + 5 * stringGap + 38;
   }
   const at = (u: number, v: number) => (vertical ? { x: v, y: u } : { x: u, y: v });
   const fretLine = (f: number) => nut + f * fretL;
@@ -146,7 +146,7 @@ export default function Fretboard({
   };
 
   return (
-    <div className={`${scaled ? "" : "overflow-x-auto"} rounded-2xl border border-neutral-200 bg-white`}>
+    <div className={`${scaled ? "" : "overflow-x-auto"} rounded-2xl bg-white`}>
       <svg
         {...(scaled ? { viewBox: `0 0 ${W} ${H}`, width: "100%" } : { width: W, height: H })}
         className={`block ${vertical ? "mx-auto max-w-md" : ""}`}
@@ -167,7 +167,7 @@ export default function Fretboard({
             ? vertical ? [across(1.5), across(3.5)] : [across(1.5), across(3.5)]
             : [acrossMid];
           const num = vertical
-            ? { x: 16, y: fretMid(f) + 4 }
+            ? { x: 8, y: fretMid(f) + 4 }
             : { x: fretMid(f), y: H - 9 };
           return (
             <g key={f}>

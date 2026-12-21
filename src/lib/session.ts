@@ -22,6 +22,8 @@ export interface Session {
   chordsOn: boolean;
   /** Notes numbered from the chord playing, or always from the key. */
   count: "chord" | "key";
+  /** Outline the next chord's notes on the neck. */
+  showNext: boolean;
   /** Which shape each chord is played with, by chord name. */
   grips: Record<string, number>;
   /** The position's lowest fret, or null for the key's home position. */
@@ -52,6 +54,7 @@ export const DEFAULT_SESSION: Session = {
   pattern: "ring",
   chordsOn: true,
   count: "chord",
+  showNext: false,
   grips: {},
   lo: null,
   sel: null,
@@ -91,6 +94,7 @@ export function loadSession(canBuild: (shown: number[]) => boolean): Session {
     pattern: PATTERNS.some((p) => p.id === raw.pattern) ? raw.pattern! : d.pattern,
     chordsOn: raw.chordsOn !== false,
     count: raw.count === "key" ? "key" : d.count,
+    showNext: raw.showNext === true,
     grips: raw.grips && typeof raw.grips === "object"
       ? Object.fromEntries(Object.entries(raw.grips).filter(([, v]) => Number.isInteger(v) && v >= 0)) : {},
     lo: typeof raw.lo === "number" && raw.lo >= 0 && raw.lo <= 15 ? raw.lo : null,
