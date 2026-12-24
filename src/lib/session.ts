@@ -5,6 +5,7 @@
 import { ALT_SHAPES, ChordKind } from "./harmony";
 import { Bar } from "./progressions";
 import { DrillSettings, METERS } from "./drills";
+import { MAX_SPAN, MIN_SPAN } from "./lines";
 import { CLICKS, ClickMode, PATTERNS } from "./groove";
 
 export interface Session {
@@ -28,6 +29,8 @@ export interface Session {
   grips: Record<string, number>;
   /** The position's lowest fret, or null for the key's home position. */
   lo: number | null;
+  /** How many frets the window was dragged to, or null for the position's own. */
+  span: number | null;
   /** The practice panel's options. */
   sel: unknown;
   drill: DrillSettings;
@@ -57,6 +60,7 @@ export const DEFAULT_SESSION: Session = {
   showNext: false,
   grips: {},
   lo: null,
+  span: null,
   sel: null,
   drill: DEFAULT_DRILL,
 };
@@ -98,6 +102,7 @@ export function loadSession(canBuild: (shown: number[]) => boolean): Session {
     grips: raw.grips && typeof raw.grips === "object"
       ? Object.fromEntries(Object.entries(raw.grips).filter(([, v]) => Number.isInteger(v) && v >= 0)) : {},
     lo: typeof raw.lo === "number" && raw.lo >= 0 && raw.lo <= 15 ? raw.lo : null,
+    span: Number.isInteger(raw.span) && raw.span! >= MIN_SPAN && raw.span! <= MAX_SPAN ? raw.span! : null,
     sel: raw.sel ?? null,
     drill,
   };

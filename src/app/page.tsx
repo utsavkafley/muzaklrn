@@ -27,7 +27,7 @@ import ChordShapes from "@/components/ChordShapes";
 import { PlayOptions, PlaySel, fixSel, phraseOf } from "@/components/practice/steps";
 import { Phrase, PracticeCtx } from "@/components/practice/types";
 import { homeFret } from "@/lib/shapes";
-import { SPAN, windowFrets } from "@/lib/lines";
+import { MAX_SPAN, MIN_SPAN, SPAN, TOP_FRET, fitWindow, windowFrets } from "@/lib/lines";
 import { formulaOf } from "@/lib/compass";
 import { DrillSettings } from "@/lib/drills";
 import { fingeringsFor } from "@/lib/fingerings";
@@ -37,7 +37,7 @@ import { dayNumber } from "@/lib/log";
 import { Position, SLIDE_STRINGS, SOLOS, boxKind, boxShape, boxesFor, neighbours, shapeAt, soloOf } from "@/lib/solo";
 import { loadSession, saveSession } from "@/lib/session";
 
-const MAX_FRET = 15;
+const MAX_FRET = TOP_FRET;
 const COUNT_OFF = 4;
 /** The clock runs in sixteenths, so a strumming pattern can use any of them. */
 const SUBS = 4;
@@ -135,9 +135,11 @@ function App() {
   const [sel, setSel] = useState<PlaySel>(() => fixSel(initial.sel));
   const [drill, setDrill] = useState<DrillSettings>(initial.drill);
 
-  // ---- the position: five frets, picked from buttons ----
-  /** The fret the position was set to, or null for the key's home position. */
-  const [loPick, setLoPick] = useState<number | null>(initial.lo);
+  // ---- the position: picked from buttons, or the window dragged anywhere on the neck ----
+  /** Where the hand was put, or null for the key's home position. With a `span` the window was dragged there; without, it's a position. */
+  const [hand, setHand] = useState<{ lo: number; span: number | null } | null>(
+    initial.lo === null ? null : { lo: initial.lo, span: initial.span });
+  const onWindow = (lo: number, span: number) => setHand({ lo, span });
   const boxes = useMemo(() => (note && boxes_ ? boxesFor(noteIndex(note), boxes_) : null), [note, boxes_]);
   // A pentatonic's positions are its boxes. Otherwise one starts on each scale
   // note of the low E string, named for the open-chord shape it sits around.
@@ -149,7 +151,8 @@ function App() {
   const nearest = (want: number) => positions.reduce<Position>(
     (a, b) => (Math.abs(b.lo - want) < Math.abs(a.lo - want) ? b : a), positions[0] ?? { lo: 0, span: SPAN, name: "" });
   const homePos = positions.find((p) => p.box === 1) ?? nearest(note ? Math.max(0, homeFret(noteIndex(note)) - 1) : 0);
-  const { lo, span } = loPick === null ? homePos : nearest(loPick);
+  const { lo, span } = !hand ? homePos : hand.span === null ? nearest(hand.lo) : fitWindow(hand.lo, hand.span);
+  const isAt = (p: Position) => p.lo === lo && p.span === span;
 
   // ---- progression ----
   // Bars hold degrees and kinds, not chords, so a progression follows the key
@@ -252,8 +255,8 @@ function App() {
 
   // Everything above is the session: kept so a reload comes back to it.
   useEffect(() => {
-    saveSession({ key: text, shown, base, kind, bars, bpm, swing, click: clickMode, pattern, chordsOn, count, showNext, grips, lo: loPick, sel, drill });
-  }, [text, shown, base, kind, bars, bpm, swing, clickMode, pattern, chordsOn, count, showNext, grips, loPick, sel, drill]);
+    saveSession({ key: text, shown, base, kind, bars, bpm, swing, click: clickMode, pattern, chordsOn, count, showNext, grips, lo: hand?.lo ?? null, span: hand?.span ?? null, sel, drill });
+  }, [text, shown, base, kind, bars, bpm, swing, clickMode, pattern, chordsOn, count, showNext, grips, hand, sel, drill]);
 
   const [running, setRunning] = useState(false);
   /** The beat sounding now (0-3), whether it is still the count-in, which bar and half of it is playing (bar -1 for none), bars since the count-in, the bar's place among those with chords, and the bar of the phrase. */
@@ -467,7 +470,7 @@ function App() {
       note, name, keyPc: noteIndex(note), scale, shown, mode, kind, chordOf, focus: chord,
       progression: bars.filter((b) => b.length).map((b) => b.map(chordOf)),
       bar: showIdx, lo, span, fillFor: gripFill, preview, spot: () => {}, hovered: hover,
-      boxes, pent, toPent: () => { setShown(SOLOS.find((x) => x.id === pent)!.notes); setLoPick(null); },
+      boxes, pent, toPent: () => { setShown(SOLOS.find((x) => x.id === pent)!.notes); setHand(null); },
     }
     : null;
   const raw = practiceCtx ? phraseOf(practiceCtx, sel) : null;
@@ -540,7 +543,9 @@ function App() {
       </>
     )
     : undefined;
-  const underlay = practiceCtx
+  // A phrase with its own place on the neck holds the window there; otherwise it's yours to drag.
+  const grabbable = practiceCtx && !phrase?.frames ? { lo, span, onWindow } : undefined;
+  const underlay = practiceCtx && !grabbable
     ? (geo: FretGeo) => <>{frames.map((f, i) => <HandTint key={i} geo={geo} lo={f.lo} span={f.span} />)}</>
     : undefined;
 
@@ -569,7 +574,7 @@ function App() {
       setClickMode("all");
       setChordsOn(true);
       if (!boxes_) setShown(pentNotes);
-      setLoPick(null);
+      setHand(null);
       setSel(step === "connect"
         ? { ...sel, as: "connect", trade: true, slide: SLIDE_STRINGS[day % SLIDE_STRINGS.length].value }
         : { ...sel, as: "backing", challenge: day % CHALLENGES.length });
@@ -590,7 +595,7 @@ function App() {
       {/* What you're playing, as a title you can change, and where on the neck. */}
       <section aria-label="key, scale and position" className="flex w-full flex-wrap items-baseline gap-x-5 gap-y-2">
         <Pick big label="key" display={name ?? text} options={KEYS.map((k) => ({ value: k, label: spellNote(k) ?? k }))} value={text}
-          onPick={(k) => { setText(k); setLoPick(null); setPinned(null); }} />
+          onPick={(k) => { setText(k); setHand(null); setPinned(null); }} />
         <Pick big label="mode" display={mode?.name ?? "Your own notes"} value={(mode?.id ?? "custom") as string}
           options={[
             ...MODES.map((m) => ({ value: m.id as string, label: `${m.name}${m.alias ? ` (${m.alias})` : ""}` })),
@@ -610,17 +615,24 @@ function App() {
             ...SOLOS.map((x) => ({ value: x.id as string, label: x.label })),
             ...(whole || solo ? [] : [{ value: "custom", label: "your own notes", disabled: true }]),
           ]}
-          onPick={(id) => { setShown(SOLOS.find((x) => x.id === id)?.notes ?? base); setLoPick(null); setPinned(null); }} />
-        {/* The position: one per scale note on the low E string. Only the one picked spells itself out. */}
+          onPick={(id) => { setShown(SOLOS.find((x) => x.id === id)?.notes ?? base); setHand(null); setPinned(null); }} />
+        {/* The position: one per scale note on the low E string, or wherever the window was dragged. Only the one picked spells itself out. */}
         <div className="-ml-2.5 flex flex-wrap items-center gap-0.5 sm:ml-auto" role="group" aria-label="position on the neck">
+          {/* Dragged somewhere that isn't one of the positions: say where. */}
+          {!positions.some(isAt) && (
+            <span title={`Your own window, ${MIN_SPAN} to ${MAX_SPAN} frets wide. Pick a position to go back to one.`}
+              className="rounded-full bg-neutral-200 px-2.5 py-1 text-sm text-neutral-900 tabular-nums">
+              frets <span className="text-neutral-500">{lo}–{lo + span - 1}</span>
+            </span>
+          )}
           {positions.map((p) => {
             const frets = `${p.lo}–${p.lo + p.span - 1}`;
             return (
-              <button key={p.lo} onClick={() => setLoPick(p.lo)} aria-pressed={p.lo === lo} aria-label={`${p.name}, frets ${frets}`}
+              <button key={p.lo} onClick={() => setHand({ lo: p.lo, span: null })} aria-pressed={isAt(p)} aria-label={`${p.name}, frets ${frets}`}
                 title={`${p.name}${p.box && boxes_ ? `, ${boxShape(boxes_, p.box)}` : ""}, frets ${frets}${p.lo === homePos.lo ? ", home" : ""}`}
                 className={`rounded-full px-2.5 py-1 text-sm tabular-nums transition-colors ${
-                  p.lo === lo ? "bg-neutral-200 text-neutral-900" : "text-neutral-500 hover:text-neutral-900"}`}>
-                {p.lo === lo ? <>{p.name} <span className="text-neutral-500">{frets}</span></> : p.box ?? frets}
+                  isAt(p) ? "bg-neutral-200 text-neutral-900" : "text-neutral-500 hover:text-neutral-900"}`}>
+                {isAt(p) ? <>{p.name} <span className="text-neutral-500">{frets}</span></> : p.box ?? frets}
               </button>
             );
           })}
@@ -637,6 +649,7 @@ function App() {
           scale={[0, ...shown]}
           lo={lo}
           span={span}
+          onWindow={onWindow}
           fillFor={gripFill}
           degreeOf={(pc) => {
             const iv = (pc - noteIndex(note) + 12) % 12;
@@ -653,11 +666,11 @@ function App() {
             {/* Stood up on a phone so the dots stay finger-sized, lying down on anything wider. */}
             <div ref={neckRef}>
               <div className="sm:hidden">
-                <Fretboard notes={dots} maxFret={MAX_FRET} vertical overlay={overlay} underlay={underlay}
+                <Fretboard notes={dots} maxFret={MAX_FRET} vertical overlay={overlay} underlay={underlay} hand={grabbable}
                   onNoteHover={(n) => setHover(n ? { string: n.string, fret: n.fret } : null)} onNoteClick={pin} />
               </div>
               <div className="hidden sm:block">
-                <Fretboard notes={dots} maxFret={MAX_FRET} fit overlay={overlay} underlay={underlay}
+                <Fretboard notes={dots} maxFret={MAX_FRET} fit overlay={overlay} underlay={underlay} hand={grabbable}
                   onNoteHover={(n) => setHover(n ? { string: n.string, fret: n.fret } : null)} onNoteClick={pin} />
               </div>
             </div>

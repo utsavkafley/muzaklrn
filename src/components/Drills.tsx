@@ -2,7 +2,6 @@
 
 import { RefObject, useEffect, useMemo, useRef, useState } from "react";
 import Fretboard, { FbNote } from "./Fretboard";
-import { HandTint } from "./HandWindow";
 import Transport, { Time } from "./Transport";
 import { Check, Pick } from "./ui";
 import { reveal } from "@/lib/reveal";
@@ -25,6 +24,8 @@ interface Props {
   scale: number[];
   lo: number;
   span: number;
+  /** The window dragged along the neck, or resized. */
+  onWindow: (lo: number, span: number) => void;
   fillFor: (string: number, fret: number) => string;
   /** A note's name in the key: its degree. */
   degreeOf: (pc: number) => string;
@@ -64,7 +65,7 @@ const RATES = [{ value: 1, label: "♩ quarters" }, { value: 2, label: "♫ eigh
  * set meter — written as tab and played against its own click. Change any
  * setting and the tab is rewritten at once, even mid-loop.
  */
-export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeOf, time, settings: asked, setSettings, stopRef }: Props) {
+export default function Drills({ keyPc, title, scale, lo, span, onWindow, fillFor, degreeOf, time, settings: asked, setSettings, stopRef }: Props) {
   const { bpm, setBpm, swing, click: clickMode } = time;
   const pcs = useMemo(() => scale.map((s) => (keyPc + s) % 12), [scale, keyPc]);
   // A layout that would skip notes or run off the neck here isn't offered; the choice is kept for where it fits.
@@ -218,7 +219,7 @@ export default function Drills({ keyPc, title, scale, lo, span, fillFor, degreeO
         <div ref={sheet} className="scroll-mt-28 space-y-3">
           {/* On a phone the tab gets the whole width, a bar to a line. */}
           <div className="hidden space-y-3 sm:block">
-            <Fretboard notes={dots} maxFret={maxFret} fit underlay={(geo) => <HandTint geo={geo} lo={lo} span={span} />} />
+            <Fretboard notes={dots} maxFret={maxFret} fit hand={{ lo, span, onWindow }} />
             <Tab drill={drill} settings={settings} active={showing ? at.slot : null} marks={playing ? marks : null} width={1000} />
           </div>
           <div className="sm:hidden">

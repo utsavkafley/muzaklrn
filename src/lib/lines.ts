@@ -22,6 +22,34 @@ const nameIn = (seg: Segment, pc: number) => {
 
 /** One hand position: a finger per fret plus a stretch. The window can be dragged wider or narrower. */
 export const SPAN = 5;
+/** The narrowest window: a finger per fret. Any less and a scale has holes in it. */
+export const MIN_SPAN = 4;
+/** The widest: two neighbouring positions joined up, with a shift between them. */
+export const MAX_SPAN = 8;
+/** The highest fret a window may reach. */
+export const TOP_FRET = 15;
+
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+
+/** A window of a playable size, on the neck. */
+export function fitWindow(lo: number, span: number) {
+  const w = clamp(Math.round(span), MIN_SPAN, MAX_SPAN);
+  return { lo: clamp(Math.round(lo), 0, TOP_FRET + 1 - w), span: w };
+}
+
+/** What's held: the whole window, or its low or high end. */
+export type Grab = "move" | "lo" | "hi";
+
+/** The window after dragging it `by` frets from where it was. Resizing one end leaves the other where it is. */
+export function dragWindow(grab: Grab, lo: number, span: number, by: number) {
+  if (grab === "move") return fitWindow(lo + by, span);
+  const hi = lo + span - 1;
+  if (grab === "lo") {
+    const n = clamp(Math.round(lo + by), Math.max(0, hi + 1 - MAX_SPAN), hi + 1 - MIN_SPAN);
+    return { lo: n, span: hi - n + 1 };
+  }
+  return { lo, span: clamp(Math.round(hi + by), lo + MIN_SPAN - 1, Math.min(TOP_FRET, lo + MAX_SPAN - 1)) - lo + 1 };
+}
 
 /** Frets in the window: `span` from `lo`, and the open strings when it starts at the nut. */
 export const windowFrets = (lo: number, span = SPAN) =>

@@ -2,6 +2,7 @@
 
 import { midiAt } from "@/lib/theory";
 import { pluck } from "@/lib/audio";
+import { Hand, HandTint, useHandDrag } from "./HandWindow";
 
 export interface FbNote {
   string: number; // 0 = low E .. 5 = high E
@@ -36,6 +37,8 @@ interface Props {
   overlay?: (geo: FretGeo) => React.ReactNode;
   /** Drawn under the notes: the board itself, for anything the hand grabs. */
   underlay?: (geo: FretGeo) => React.ReactNode;
+  /** The hand window, drawn under the notes, to slide along the neck or resize by its ends. */
+  hand?: Hand;
 }
 
 /**
@@ -89,7 +92,7 @@ const diamond = ({ x, y }: { x: number; y: number }, d: number) =>
   `M${x} ${y - d}L${x + d} ${y}L${x} ${y + d}L${x - d} ${y}Z`;
 
 export default function Fretboard({
-  notes, maxFret = 22, onNoteClick, onNoteHover, playOnClick = true, fit = false, vertical = false, overlay, underlay,
+  notes, maxFret = 22, onNoteClick, onNoteHover, playOnClick = true, fit = false, vertical = false, overlay, underlay, hand,
 }: Props) {
   // Everything is laid out in neck terms, `u` along the neck and `v` across
   // the strings, then turned into x/y at the end — so one drawing serves both
@@ -144,12 +147,16 @@ export default function Fretboard({
       return p ? ((vertical ? p.x : p.y) - across(0)) / (across(1) - across(0)) : 0;
     },
   };
+  const drag = useHandDrag(geo, hand);
+  /** On a touch screen, a note in the window moves the window, not the page. */
+  const inHand = (f: number) => !!hand && f >= hand.lo && f < hand.lo + hand.span;
 
   return (
     <div className={`${scaled ? "" : "overflow-x-auto"} rounded-2xl bg-white`}>
       <svg
         {...(scaled ? { viewBox: `0 0 ${W} ${H}`, width: "100%" } : { width: W, height: H })}
-        className={`block ${vertical ? "mx-auto max-w-md" : ""}`}
+        className={`block ${vertical ? "mx-auto max-w-md" : ""} ${hand ? "select-none" : ""}`}
+        {...drag}
         onMouseLeave={() => onNoteHover?.(null)}>
         {/* frets: hairlines, so the dots carry the picture */}
         {Array.from({ length: maxFret + 1 }, (_, f) => (
@@ -188,6 +195,7 @@ export default function Fretboard({
           />
         ))}
         {underlay?.(geo)}
+        {hand && <HandTint geo={geo} lo={hand.lo} span={hand.span} grab />}
         {/* notes */}
         {notes.filter((n) => n.fret <= maxFret).map((n, i) => {
           const p = noteAtPos(n.string, n.fret);
@@ -195,6 +203,7 @@ export default function Fretboard({
             <g
               key={`${n.string}-${n.fret}-${i}`}
               className="cursor-pointer"
+              style={inHand(n.fret) ? { touchAction: "none" } : undefined}
               opacity={n.fade ?? (n.dim ? 0.28 : 1)}
               onMouseEnter={() => onNoteHover?.(n)}
               onClick={() => {
